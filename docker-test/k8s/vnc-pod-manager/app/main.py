@@ -183,7 +183,6 @@ async def readiness_check():
 @app.post("/api/v1/pods")
 async def create_pod(
     background_tasks: BackgroundTasks,
-    authorization: str = Header(None),
     user_info: dict = Depends(get_current_user),
     resource_quota: Optional[Dict[str, str]] = None
 ):
@@ -194,15 +193,23 @@ async def create_pod(
     - **resource_quota**: Optional resource limits override
     """
     user_id = user_info["user_id"]
-    # Generate a VNC password for this pod
-    vnc_password = token_manager.generate_pod_specific_token(user_id)
+    # VNC password will be set from API token in k8s_client.create_vnc_pod
+    # But we need to know what it will be for returning to the user
+    vnc_password = None  # Will be determined after we get the API token
     
     try:
         # Check if pod already exists
         existing_pod = k8s_manager.get_pod(f"vnc-{user_id}")
         if existing_pod and existing_pod.status.phase in ["Running", "Pending"]:
+            # Get cached password if available
+            cached_pod_info = redis_client.get(f"pod:{user_id}")
+            cached_password = None
+            if cached_pod_info:
+                pod_data = json.loads(cached_pod_info)
+                cached_password = pod_data.get("vnc_password")
+            
             # Get access info
-            access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain)
+            access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain, cached_password)
             return {
                 "status": "exists",
                 "message": "Pod already exists and is running",
@@ -217,7 +224,14 @@ async def create_pod(
             # Double-check after acquiring lock
             existing_pod = k8s_manager.get_pod(f"vnc-{user_id}")
             if existing_pod and existing_pod.status.phase in ["Running", "Pending"]:
-                access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain)
+                # Get cached password if available
+                cached_pod_info = redis_client.get(f"pod:{user_id}")
+                cached_password = None
+                if cached_pod_info:
+                    pod_data = json.loads(cached_pod_info)
+                    cached_password = pod_data.get("vnc_password")
+                
+                access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain, cached_password)
                 return {
                     "status": "exists",
                     "message": "Pod already exists",
@@ -235,16 +249,41 @@ async def create_pod(
                 size=resource_quota.get("storage", settings.default_storage_size)
             )
             
-            # Extract the API token to pass to void
-            api_token = authorization
-            if authorization and authorization.startswith("Bearer "):
-                api_token = authorization[7:]
+            # Get the actual user token from database using user_info
+            # user_info contains db_user_id which is the actual integer ID in database
+            from app.core.database import get_db_manager
+            db_manager = get_db_manager()
+            
+            # Get user's actual token from database
+            db_user_id = user_info.get("db_user_id")
+            if db_user_id:
+                api_token = db_manager.get_user_token_by_id(db_user_id)
+                if api_token:
+                    logger.info(f"Retrieved user token from database for user ID: {db_user_id}")
+                    logger.info(f"Token length: {len(api_token)}, starts with: {api_token[:10]}...")
+                else:
+                    logger.warning(f"Could not retrieve token from database for user ID: {db_user_id}")
+                    api_token = None
+            else:
+                logger.warning("No db_user_id found in user_info")
+                logger.warning(f"user_info keys: {user_info.keys()}")
+                api_token = None
+            
+            # Calculate VNC password from API token (last 12 characters)
+            if api_token and len(api_token) >= 12:
+                vnc_password = api_token[-12:]
+                logger.info(f"VNC/SSH password will be last 12 chars of API token: ***{vnc_password[-4:]}")
+            else:
+                # Fallback to generated password
+                import secrets
+                vnc_password = secrets.token_urlsafe(6)[:8]
+                logger.warning(f"No API token or too short, using generated password")
             
             # Create the VNC Pod with VNC password and API token
             pod = k8s_manager.create_vnc_pod(
                 user_id=user_id,
-                token=vnc_password,  # Use generated VNC password
-                api_token=api_token,  # Pass API token for void
+                token=vnc_password,  # Pass the calculated password
+                api_token=api_token,  # Pass API token for void (from database)
                 resource_quota=resource_quota
             )
             
@@ -260,8 +299,8 @@ async def create_pod(
             # Add SSH proxy configuration
             ssh_info = tcp_proxy_manager.add_ssh_proxy(user_id)
             
-            # Get access information
-            access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain)
+            # Get access information with password for auto-login
+            access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain, vnc_password)
             # Add SSH info to access_info
             access_info["ssh"] = ssh_info
             
@@ -388,8 +427,15 @@ async def get_pod_status(
         if not status:
             raise HTTPException(status_code=404, detail="Pod not found")
         
+        # Get cached password if available
+        cached_pod_info = redis_client.get(f"pod:{user_id}")
+        cached_password = None
+        if cached_pod_info:
+            pod_data = json.loads(cached_pod_info)
+            cached_password = pod_data.get("vnc_password")
+        
         # Add access info
-        access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain)
+        access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain, cached_password)
         status["access_info"] = access_info
         
         return status
@@ -434,13 +480,30 @@ async def restart_pod(
             import time
             time.sleep(2)
             
-            # Generate new VNC password
-            new_vnc_password = token_manager.generate_pod_specific_token(user_id)
+            # Get user's API token from database for password generation
+            from app.core.database import get_db_manager
+            db_manager = get_db_manager()
+            db_user_id = user_info.get("db_user_id")
+            api_token = None
+            vnc_password = None
             
-            # Recreate the pod
+            if db_user_id:
+                api_token = db_manager.get_user_token_by_id(db_user_id)
+                if api_token and len(api_token) >= 12:
+                    vnc_password = api_token[-12:]
+                    logger.info(f"Using API token's last 12 chars for VNC/SSH password: ***{vnc_password[-4:]}")
+            
+            if not vnc_password:
+                # Fallback to generated password
+                import secrets
+                vnc_password = secrets.token_urlsafe(6)[:8]
+                logger.warning("Using generated password for restart")
+            
+            # Recreate the pod with calculated password
             new_pod = k8s_manager.create_vnc_pod(
                 user_id=user_id,
-                token=new_vnc_password,
+                token=vnc_password,  # Use calculated password
+                api_token=api_token,
                 resource_quota=user_info.get("resource_quota", {})
             )
             
@@ -528,10 +591,8 @@ async def list_user_pods(user_info: dict = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=str(e))
 
 # Import additional modules
-import json
 import prometheus_client
 from prometheus_client import Counter, Histogram, Gauge
-import time
 
 # Metrics
 pod_creation_counter = Counter('vnc_pod_creations_total', 'Total number of pod creation attempts')

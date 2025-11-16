@@ -84,14 +84,16 @@ build_and_push_image() {
     docker push ${DOCKER_REGISTRY}/vnc/manager-api:${IMAGE_TAG}
     
     # Build VNC image using the dedicated script
-    print_info "Building VNC image..."
+    print_info "Building VNC image (forcing rebuild to get latest Void version)..."
     if [ -f "./build-vnc-image.sh" ]; then
-        ./build-vnc-image.sh
+        # Modify build-vnc-image.sh to add --no-cache if it exists
+        ./build-vnc-image.sh --no-cache
     else
         print_warn "build-vnc-image.sh not found, trying direct build..."
         if [ -f "../../Dockerfile" ]; then
-            print_info "Building VNC image for linux/amd64..."
-            (cd ../.. && docker build ${BUILD_PLATFORM} -t ${DOCKER_REGISTRY}/vnc/void-desktop:${IMAGE_TAG} -f Dockerfile .)
+            print_info "Building VNC image for linux/amd64 with --no-cache to ensure latest Void version..."
+            # Use --no-cache to force rebuild and get latest Void version from GitHub API
+            (cd ../.. && docker build --no-cache ${BUILD_PLATFORM} -t ${DOCKER_REGISTRY}/vnc/void-desktop:${IMAGE_TAG} -f Dockerfile .)
             docker push ${DOCKER_REGISTRY}/vnc/void-desktop:${IMAGE_TAG}
         fi
     fi
@@ -140,19 +142,54 @@ deploy_application() {
 update_application() {
     print_info "Updating application..."
     
-    # Build and push new image
+    # Build and push new image (with force rebuild for VNC image)
     build_and_push_image
     
     # Update ConfigMap if changed
     kubectl apply -f k8s/configmap.yaml
     
-    # Restart deployment to pull new image
+    # Option 1: Using kubectl to restart deployment
+    print_info "Restarting deployment using kubectl..."
     kubectl rollout restart deployment/vnc-manager-api -n ${NAMESPACE_SYSTEM}
     
-    # Wait for rollout to complete
-    kubectl rollout status deployment/vnc-manager-api -n ${NAMESPACE_SYSTEM} --timeout=120s
+    # Option 2: Using Kuboard API to restart deployment (if kubectl fails)
+    # Uncomment below if you prefer to use Kuboard API
+    restart_via_kuboard
     
-    print_info "Application updated successfully"
+    # Also delete existing VNC pods to force them to use the new image
+    # print_info "Deleting existing VNC pods to force update..."
+    # kubectl delete pods -n ${NAMESPACE_PODS} --all --ignore-not-found=true || true
+    
+    # # Wait for rollout to complete
+    # kubectl rollout status deployment/vnc-manager-api -n ${NAMESPACE_SYSTEM} --timeout=120s
+    
+    # print_info "Application updated successfully"
+}
+
+restart_via_kuboard() {
+    print_info "Restarting deployment via Kuboard API..."
+    
+    # Kuboard API configuration
+    KUBOARD_URL="http://192.168.10.180/kuboard-api"
+    KUBOARD_USERNAME="admin"
+    KUBOARD_ACCESS_KEY="rjdaexdscf73.8dayzm32rmmj2zfrdnw6fmmaeeedrafh"
+    
+    # Call Kuboard API to restart deployment
+    RESPONSE=$(curl -s -w "\n%{http_code}" -X PUT \
+        -H "Content-Type: application/yaml" \
+        -H "Cookie: KuboardUsername=${KUBOARD_USERNAME}; KuboardAccessKey=${KUBOARD_ACCESS_KEY}" \
+        -d '{"kind":"deployments","namespace":"vnc-system","name":"vnc-manager-api"}' \
+        "${KUBOARD_URL}/cluster/default/kind/CICDApi/admin/resource/restartWorkload")
+    
+    HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+    BODY=$(echo "$RESPONSE" | head -n-1)
+    
+    if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ] || [ "$HTTP_CODE" = "202" ]; then
+        print_info "Deployment restarted via Kuboard successfully (HTTP ${HTTP_CODE})"
+    else
+        print_warn "Failed to restart via Kuboard (HTTP ${HTTP_CODE}), falling back to kubectl"
+        kubectl rollout restart deployment/vnc-manager-api -n ${NAMESPACE_SYSTEM}
+    fi
 }
 
 delete_deployment() {

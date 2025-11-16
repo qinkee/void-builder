@@ -47,7 +47,9 @@ RUN apt-get update && apt-get install -y \
     x11-utils \
     x11-xserver-utils \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get remove -y xfce4-screensaver light-locker 2>/dev/null || true \
+    && apt-get autoremove -y
 
 # Install VNC server, SSH server and noVNC for web access
 RUN apt-get update && apt-get install -y \
@@ -94,22 +96,36 @@ RUN useradd -m -s /bin/bash void && \
     usermod -aG sudo void && \
     echo "void ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
 
-# Configure SSH
+# Configure SSH with better stability settings
 RUN mkdir -p /var/run/sshd && \
     sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/' /etc/ssh/sshd_config && \
     sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/' /etc/ssh/sshd_config && \
     sed -i 's/UsePAM yes/UsePAM no/' /etc/ssh/sshd_config && \
+    echo "ClientAliveInterval 30" >> /etc/ssh/sshd_config && \
+    echo "ClientAliveCountMax 3" >> /etc/ssh/sshd_config && \
+    echo "TCPKeepAlive yes" >> /etc/ssh/sshd_config && \
+    echo "MaxSessions 10" >> /etc/ssh/sshd_config && \
     echo "void:void" | chpasswd
 
-# Download and install Void
-ARG VOID_VERSION=1.99.30044
-RUN wget -O /tmp/void.deb https://github.com/TIMtechnology/binaries/releases/download/${VOID_VERSION}/void_${VOID_VERSION}_amd64.deb && \
-    apt-get update && \
+# Download and install Void (latest version from GitHub)
+RUN apt-get update && apt-get install -y jq && \
+    VOID_VERSION=$(curl -s https://api.github.com/repos/qinkee/binaries/releases/latest | jq -r '.tag_name') && \
+    echo "Installing Void version: ${VOID_VERSION}" && \
+    wget -O /tmp/void.deb "https://github.com/qinkee/binaries/releases/download/${VOID_VERSION}/void_${VOID_VERSION}_amd64.deb" && \
     apt-get install -y /tmp/void.deb || true && \
     apt-get install -f -y && \
     rm /tmp/void.deb && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
+
+# Download and install IM components
+RUN echo "Downloading and installing IM components..." && \
+    wget -O /tmp/im-components.tar.gz https://aiim.service.thinkgs.cn/im-components/im-components.tar.gz && \
+    mkdir -p /usr/share/void/resources/app/out/vs/code/electron-sandbox/workbench && \
+    rm -rf /usr/share/void/resources/app/out/vs/code/electron-sandbox/workbench/im-components && \
+    tar -xzf /tmp/im-components.tar.gz -C /usr/share/void/resources/app/out/vs/code/electron-sandbox/workbench/ && \
+    rm /tmp/im-components.tar.gz && \
+    echo "IM components installed successfully"
 
 # Setup VNC - password will be set at runtime from environment variable
 USER void
@@ -174,6 +190,9 @@ if [ ! -z "$VNC_PASSWORD" ]; then\n\
     echo "Setting VNC password from environment variable..."\n\
     echo "$VNC_PASSWORD" | su - void -c "vncpasswd -f > /home/void/.vnc/passwd"\n\
     su - void -c "chmod 600 /home/void/.vnc/passwd"\n\
+    # Also set SSH password to match VNC password\n\
+    echo "Setting SSH password to match VNC password..."\n\
+    echo "void:$VNC_PASSWORD" | chpasswd\n\
 else\n\
     echo "WARNING: VNC_PASSWORD not set, using default password void"\n\
     echo "void" | su - void -c "vncpasswd -f > /home/void/.vnc/passwd"\n\
@@ -270,8 +289,38 @@ if start_vnc; then\n\
     # Start void if VOID_SK_TOKEN is provided\n\
     if [ ! -z "$VOID_SK_TOKEN" ]; then\n\
         echo "Starting Void with provided token..."\n\
-        su - void -c "DISPLAY=:1 /usr/share/void/void --skToken '$VOID_SK_TOKEN' --no-sandbox --disable-gpu-sandbox > /tmp/void.log 2>&1 &"\n\
-        echo "Void started with token"\n\
+        # Debug: Print token info\n\
+        TOKEN_LENGTH=${#VOID_SK_TOKEN}\n\
+        echo "Token length: $TOKEN_LENGTH"\n\
+        if [ "$TOKEN_LENGTH" -gt 10 ]; then\n\
+            echo "Token starts with: ${VOID_SK_TOKEN:0:10}..."\n\
+        fi\n\
+        \n\
+        # Create a script to start void with proper environment\n\
+        cat > /tmp/start_void.sh << EOFSCRIPT\n\
+#!/bin/bash\n\
+export DISPLAY=:1\n\
+export VOID_SK_TOKEN="$VOID_SK_TOKEN"\n\
+echo "Starting void with token: \${VOID_SK_TOKEN:0:10}..."\n\
+/usr/share/void/void --skToken "\$VOID_SK_TOKEN" --no-sandbox --disable-gpu-sandbox > /tmp/void.log 2>&1\n\
+EOFSCRIPT\n\
+        chmod +x /tmp/start_void.sh\n\
+        \n\
+        # Start void as the void user\n\
+        su - void -c "/tmp/start_void.sh &"\n\
+        \n\
+        # Wait and check if void started\n\
+        sleep 3\n\
+        if pgrep -f "/usr/share/void/void" > /dev/null; then\n\
+            echo "Void process started successfully"\n\
+        else\n\
+            echo "WARNING: Void process may have failed to start"\n\
+            echo "Check /tmp/void.log for details"\n\
+            if [ -f /tmp/void.log ]; then\n\
+                echo "First 10 lines of void.log:"\n\
+                head -10 /tmp/void.log\n\
+            fi\n\
+        fi\n\
     else\n\
         echo "VOID_SK_TOKEN not provided, Void needs to be started manually"\n\
     fi\n\
@@ -285,7 +334,7 @@ fi\n\
 tail -f /dev/null\n\
 ' > /start.sh && chmod +x /start.sh
 
-# VNC xstartup configuration
+# VNC xstartup configuration with screensaver disabled
 USER void
 RUN echo '#!/bin/bash\n\
 unset SESSION_MANAGER\n\
@@ -294,11 +343,78 @@ unset DBUS_SESSION_BUS_ADDRESS\n\
 # Start dbus\n\
 eval $(dbus-launch --sh-syntax)\n\
 \n\
+# Disable screensaver and power management completely\n\
+xset -dpms\n\
+xset s noblank\n\
+xset s off\n\
+xset s 0 0\n\
+\n\
+# Kill any screensaver processes if they exist\n\
+pkill -f screensaver 2>/dev/null || true\n\
+\n\
 # Start XFCE desktop (use exec to keep the script running)\n\
-exec startxfce4\n\
+exec startxfce4 &\n\
+\n\
+# After XFCE starts, disable screensaver settings\n\
+sleep 3\n\
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-enabled -s false 2>/dev/null || true\n\
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/blank-on-ac -s 0 2>/dev/null || true\n\
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-off -s 0 2>/dev/null || true\n\
+xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/dpms-on-ac-sleep -s 0 2>/dev/null || true\n\
+xfconf-query -c xfce4-screensaver -p /saver/enabled -s false 2>/dev/null || true\n\
+xfconf-query -c xfce4-screensaver -p /lock/enabled -s false 2>/dev/null || true\n\
+\n\
+# Keep the script running\n\
+wait\n\
 ' > /home/void/.vnc/xstartup && chmod +x /home/void/.vnc/xstartup
 
+# Configure XFCE settings to disable screensaver permanently
+RUN mkdir -p /home/void/.config/xfce4/xfconf/xfce-perchannel-xml && \
+    echo '<?xml version="1.0" encoding="UTF-8"?>\n\
+<channel name="xfce4-power-manager" version="1.0">\n\
+  <property name="xfce4-power-manager" type="empty">\n\
+    <property name="dpms-enabled" type="bool" value="false"/>\n\
+    <property name="blank-on-ac" type="int" value="0"/>\n\
+    <property name="dpms-on-ac-off" type="uint" value="0"/>\n\
+    <property name="dpms-on-ac-sleep" type="uint" value="0"/>\n\
+    <property name="dpms-on-battery-off" type="uint" value="0"/>\n\
+    <property name="dpms-on-battery-sleep" type="uint" value="0"/>\n\
+    <property name="lock-screen-suspend-hibernate" type="bool" value="false"/>\n\
+    <property name="logind-handle-lid-switch" type="bool" value="false"/>\n\
+    <property name="presentation-mode" type="bool" value="true"/>\n\
+  </property>\n\
+</channel>' > /home/void/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml && \
+    echo '<?xml version="1.0" encoding="UTF-8"?>\n\
+<channel name="xfce4-screensaver" version="1.0">\n\
+  <property name="saver" type="empty">\n\
+    <property name="enabled" type="bool" value="false"/>\n\
+    <property name="mode" type="int" value="0"/>\n\
+    <property name="idle-activation" type="empty">\n\
+      <property name="enabled" type="bool" value="false"/>\n\
+    </property>\n\
+  </property>\n\
+  <property name="lock" type="empty">\n\
+    <property name="enabled" type="bool" value="false"/>\n\
+    <property name="saver-activation" type="empty">\n\
+      <property name="enabled" type="bool" value="false"/>\n\
+    </property>\n\
+  </property>\n\
+</channel>' > /home/void/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-screensaver.xml && \
+    chown -R void:void /home/void/.config
+
 USER root
+
+# System-wide screensaver disable
+RUN echo "export DISPLAY=:1" >> /etc/profile && \
+    echo "xset -dpms" >> /etc/profile && \
+    echo "xset s noblank" >> /etc/profile && \
+    echo "xset s off" >> /etc/profile && \
+    echo "# Disable screensaver" > /etc/X11/Xsession.d/100-disable-screensaver && \
+    echo "xset -dpms" >> /etc/X11/Xsession.d/100-disable-screensaver && \
+    echo "xset s noblank" >> /etc/X11/Xsession.d/100-disable-screensaver && \
+    echo "xset s off" >> /etc/X11/Xsession.d/100-disable-screensaver && \
+    echo "xset s 0 0" >> /etc/X11/Xsession.d/100-disable-screensaver && \
+    chmod +x /etc/X11/Xsession.d/100-disable-screensaver
 
 # Expose ports
 EXPOSE 5901 6080 22
