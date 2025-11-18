@@ -129,25 +129,42 @@ class FileHelper:
 
         # 跳过 "total" 行
         for line in lines[1:] if len(lines) > 1 else lines:
-            parts = line.split(None, 8)
-            if len(parts) >= 9:
-                permissions = parts[0]
-                size = int(parts[4]) if parts[4].isdigit() else 0
-                date = f"{parts[5]} {parts[6]} {parts[7]}"
-                name = parts[8]
+            # 使用 maxsplit=7 以便文件名可以包含空格
+            # ls -la --time-style=iso 格式：
+            # permissions links owner group size date time filename
+            # 例如: drwxr-xr-x 2 void void 4096 11-18 16:52 filename
+            parts = line.split(None, 7)
 
-                # 跳过 . 和 ..
-                if name in ['.', '..']:
-                    continue
+            if len(parts) < 8:
+                continue
 
-                is_dir = permissions.startswith('d')
+            permissions = parts[0]
+            # links = parts[1]
+            # owner = parts[2]
+            # group = parts[3]
+            size_str = parts[4]
+            date_part1 = parts[5]  # 可能是 YYYY-MM-DD 或 MM-DD
+            time_part = parts[6]   # 可能是 HH:MM 或年份
+            name = parts[7]
 
-                files.append({
-                    "name": name,
-                    "size": size,
-                    "isDir": is_dir,
-                    "modified": date,
-                    "permissions": permissions
-                })
+            # 跳过 . 和 ..
+            if name in ['.', '..']:
+                continue
+
+            # 解析大小
+            size = int(size_str) if size_str.isdigit() else 0
+
+            # 组合日期时间
+            date = f"{date_part1} {time_part}"
+
+            is_dir = permissions.startswith('d')
+
+            files.append({
+                "name": name,
+                "size": size,
+                "isDir": is_dir,
+                "modified": date,
+                "permissions": permissions
+            })
 
         return files

@@ -1,0 +1,52 @@
+"""FastAPI 依赖注入函数"""
+
+from fastapi import Header, HTTPException
+from typing import Optional
+
+# 延迟导入避免循环依赖
+def get_pod_file_manager():
+    """Get the global PodFileManager instance"""
+    from app.main import pod_file_manager
+    if pod_file_manager is None:
+        raise HTTPException(status_code=500, detail="PodFileManager not initialized")
+    return pod_file_manager
+
+
+def get_office_manager():
+    """Get the global OnlyOfficeManager instance"""
+    from app.main import office_manager
+    if office_manager is None:
+        raise HTTPException(status_code=500, detail="OnlyOfficeManager not initialized")
+    return office_manager
+
+
+def get_office_token_manager():
+    """Get the global OfficeTokenManager instance"""
+    from app.main import office_token_manager
+    if office_token_manager is None:
+        raise HTTPException(status_code=500, detail="OfficeTokenManager not initialized")
+    return office_token_manager
+
+
+async def get_current_user(authorization: str = Header(None)):
+    """Extract and validate user from Authorization header"""
+    from app.main import token_manager
+
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Authorization header missing")
+
+    # Support both "Bearer token" and direct token
+    token = authorization
+    if authorization.startswith("Bearer "):
+        token = authorization[7:]
+
+    # Check if token is blacklisted
+    if token_manager.is_blacklisted(token):
+        raise HTTPException(status_code=401, detail="Token has been revoked")
+
+    # Validate token
+    user_info = token_manager.validate_token(token)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    return user_info

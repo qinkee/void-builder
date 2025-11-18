@@ -1,0 +1,30 @@
+#!/bin/bash
+
+# K8s集群配置脚本
+# 用于配置kubectl连接到Kuboard管理的K8s集群
+
+echo "=== K8s集群配置向导 ==="
+echo ""
+echo "请按照以下步骤获取kubeconfig："
+echo ""
+echo "1. 访问 Kuboard 管理界面："
+echo "   http://192.168.10.180/"
+echo ""
+echo "2. 使用以下凭据登录："
+echo "   账号: admin"
+echo "   密码: Kuboard123"
+echo ""
+echo "3. 在 Kuboard 界面中："
+echo "   - 点击右上角用户图标"
+echo "   - 选择 '集群管理' 或 '下载 kubeconfig'"
+echo "   - 复制 kubeconfig 内容"
+echo ""
+echo "4. 将 kubeconfig 保存到："
+echo "   ~/.kube/config-remote"
+echo ""
+echo "5. 然后运行："
+echo "   export KUBECONFIG=~/.kube/config-remote"
+echo "   kubectl cluster-info"
+echo ""
+echo "或者，如果你已经有 kubeconfig 文件，请告诉我文件路径。"
+echo ""

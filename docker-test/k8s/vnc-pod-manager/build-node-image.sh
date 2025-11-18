@@ -114,9 +114,12 @@ docker run --rm ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} bash -c "
     echo '=== Tool Versions ===' && \
     echo 'Node: $(node --version)' && \
     echo 'npm: $(npm --version)' && \
+    echo 'Python3: $(python3 --version)' && \
+    echo 'pip3: $(python3 -m pip --version)' && \
     echo 'Claude Code: $(claude-code --version 2>&1 | head -1)' && \
     echo 'Happy: $(happy --version 2>&1 | head -1)' && \
     echo 'im-platform-mcp: $(npm list -g im-platform-mcp 2>&1 | grep im-platform-mcp | head -1)' && \
+    echo 'User: $(whoami)' && \
     echo '===================='
 " || true
 

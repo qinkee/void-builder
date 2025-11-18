@@ -286,26 +286,34 @@ class PodFileManager:
             )
 
             # 读取所有输出
-            stdout = b''
-            stderr = b''
+            output_data = []
+            error_data = []
 
             while resp.is_open():
                 resp.update(timeout=1)
                 if resp.peek_stdout():
-                    stdout += resp.read_stdout().encode() if not binary else resp.read_stdout(decode=False)
+                    chunk = resp.read_stdout()
+                    if binary:
+                        output_data.append(chunk if isinstance(chunk, bytes) else chunk.encode('utf-8'))
+                    else:
+                        output_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
                 if resp.peek_stderr():
-                    stderr += resp.read_stderr().encode()
+                    chunk = resp.read_stderr()
+                    error_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
 
             resp.close()
 
+            # 组合输出
+            stdout = b''.join(output_data) if binary else ''.join(output_data)
+            stderr = ''.join(error_data)
+
             if stderr:
-                error_msg = stderr.decode('utf-8', errors='ignore')
-                logger.warning(f"Command stderr: {error_msg}")
+                logger.warning(f"Command stderr: {stderr}")
                 # 某些命令即使成功也会有 stderr 输出，只在没有 stdout 时才认为失败
                 if not stdout:
-                    raise Exception(error_msg)
+                    raise Exception(stderr)
 
-            return stdout if binary else stdout.decode('utf-8', errors='ignore')
+            return stdout
 
         except Exception as e:
             logger.error(f"Failed to execute command {command} in pod {pod_name}: {e}")

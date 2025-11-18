@@ -4,6 +4,8 @@ from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from fastapi.responses import Response
 import logging
 
+from app.dependencies import get_current_user, get_office_manager, get_pod_file_manager, get_office_token_manager
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/office", tags=["onlyoffice"])
@@ -108,8 +110,8 @@ async def download_for_onlyoffice(
 
 @router.post("/callback")
 async def onlyoffice_callback(
-    token: str = Query(..., description="临时访问 token"),
     request: Request,
+    token: str = Query(..., description="临时访问 token"),
     office_token_manager = Depends(get_office_token_manager),
     office_manager = Depends(get_office_manager),
     pod_file_manager = Depends(get_pod_file_manager)

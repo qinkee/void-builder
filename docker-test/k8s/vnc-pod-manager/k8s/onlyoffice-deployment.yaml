@@ -16,7 +16,7 @@ spec:
   resources:
     requests:
       storage: 20Gi
-  storageClassName: standard
+  storageClassName: 183nfs
 
 ---
 apiVersion: v1

@@ -11,8 +11,9 @@ class FileSecurityValidator:
 
     # 允许访问的基础路径
     ALLOWED_BASE_PATHS: List[str] = [
-        "/home/nodeuser/workspace",
-        "/tmp/user-uploads"
+        "/home/void",          # Void用户目录
+        "/home/nodeuser",      # 兼容nodeuser
+        "/tmp"                 # 临时目录
     ]
 
     # 禁止访问的路径模式

@@ -166,13 +166,25 @@ class RedisConnectionPool:
                 socket_keepalive=True
             )
             cls._redis_client = redis.Redis(connection_pool=pool)
-            
-            # Test connection
-            try:
-                cls._redis_client.ping()
-                logger.info("Redis connection established")
-            except redis.ConnectionError as e:
-                logger.error(f"Failed to connect to Redis: {e}")
-                raise
-        
+
+            # Test connection with retry logic
+            max_retries = 5
+            retry_delay = 1  # seconds
+
+            for attempt in range(max_retries):
+                try:
+                    cls._redis_client.ping()
+                    logger.info(f"Redis connection established on attempt {attempt + 1}")
+                    break
+                except redis.ConnectionError as e:
+                    if attempt < max_retries - 1:
+                        logger.warning(f"Failed to connect to Redis (attempt {attempt + 1}/{max_retries}): {e}")
+                        logger.info(f"Retrying in {retry_delay} seconds...")
+                        import time
+                        time.sleep(retry_delay)
+                        retry_delay *= 2  # Exponential backoff
+                    else:
+                        logger.error(f"Failed to connect to Redis after {max_retries} attempts: {e}")
+                        raise
+
         return cls._redis_client

@@ -1,10 +1,12 @@
 """Pod 文件操作 API 端点"""
 
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query, Form
 from fastapi.responses import StreamingResponse, Response
 from typing import Optional
 import logging
 import os
+
+from app.dependencies import get_current_user, get_pod_file_manager
 
 logger = logging.getLogger(__name__)
 
@@ -111,8 +113,8 @@ async def download_file(
 @router.post("/{pod_name}/files/upload")
 async def upload_file(
     pod_name: str,
-    dest_path: str = Query(..., description="目标路径（目录或完整文件路径）"),
     file: UploadFile = File(...),
+    dest_path: str = Form(..., description="目标路径（目录或完整文件路径）"),
     user_info: dict = Depends(get_current_user),
     pod_file_manager = Depends(get_pod_file_manager)
 ):
