@@ -1,0 +1,300 @@
+"""Pod 文件操作 API 端点"""
+
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query
+from fastapi.responses import StreamingResponse, Response
+from typing import Optional
+import logging
+import os
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/pods", tags=["files"])
+
+
+@router.get("/{pod_name}/files")
+async def list_files(
+    pod_name: str,
+    path: str = Query("/home/nodeuser/workspace", description="目录路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    列出 Pod 内指定目录的文件
+
+    - **pod_name**: Pod 名称
+    - **path**: 目录路径（默认: /home/nodeuser/workspace）
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized to access this pod")
+
+    try:
+        files = pod_file_manager.list_directory(pod_name, path)
+        return {
+            "path": path,
+            "files": files,
+            "count": len(files)
+        }
+    except Exception as e:
+        logger.error(f"Failed to list files: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{pod_name}/files/info")
+async def get_file_info(
+    pod_name: str,
+    file_path: str = Query(..., description="文件路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    获取文件详细信息
+
+    - **pod_name**: Pod 名称
+    - **file_path**: 文件路径
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        file_info = pod_file_manager.get_file_info(pod_name, file_path)
+        return file_info
+    except Exception as e:
+        logger.error(f"Failed to get file info: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{pod_name}/files/download")
+async def download_file(
+    pod_name: str,
+    file_path: str = Query(..., description="文件路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    下载文件
+
+    - **pod_name**: Pod 名称
+    - **file_path**: 文件路径
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        # 读取文件内容
+        content = pod_file_manager.read_file(pod_name, file_path)
+        filename = os.path.basename(file_path)
+
+        from app.utils.file_helpers import FileHelper
+        mime_type = FileHelper.get_mime_type(filename)
+
+        return Response(
+            content=content,
+            media_type=mime_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"'
+            }
+        )
+    except Exception as e:
+        logger.error(f"Failed to download file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{pod_name}/files/upload")
+async def upload_file(
+    pod_name: str,
+    dest_path: str = Query(..., description="目标路径（目录或完整文件路径）"),
+    file: UploadFile = File(...),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    上传文件到 Pod
+
+    - **pod_name**: Pod 名称
+    - **dest_path**: 目标路径
+    - **file**: 文件
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        # 读取文件内容
+        content = await file.read()
+
+        # 确定最终文件路径
+        if dest_path.endswith('/'):
+            # 目录路径，使用原始文件名
+            final_path = os.path.join(dest_path, file.filename)
+        else:
+            # 完整路径
+            final_path = dest_path
+
+        # 写入文件
+        pod_file_manager.write_file(pod_name, final_path, content)
+
+        return {
+            "status": "success",
+            "message": "File uploaded successfully",
+            "path": final_path,
+            "size": len(content)
+        }
+    except Exception as e:
+        logger.error(f"Failed to upload file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{pod_name}/files/mkdir")
+async def create_directory(
+    pod_name: str,
+    dir_path: str = Query(..., description="目录路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    创建目录
+
+    - **pod_name**: Pod 名称
+    - **dir_path**: 目录路径
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        pod_file_manager.create_directory(pod_name, dir_path)
+        return {
+            "status": "success",
+            "message": "Directory created successfully",
+            "path": dir_path
+        }
+    except Exception as e:
+        logger.error(f"Failed to create directory: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/{pod_name}/files")
+async def delete_file(
+    pod_name: str,
+    file_path: str = Query(..., description="文件路径"),
+    recursive: bool = Query(False, description="递归删除（用于目录）"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    删除文件或目录
+
+    - **pod_name**: Pod 名称
+    - **file_path**: 文件路径
+    - **recursive**: 是否递归删除
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        pod_file_manager.delete_file(pod_name, file_path, recursive)
+        return {
+            "status": "success",
+            "message": "File deleted successfully",
+            "path": file_path
+        }
+    except Exception as e:
+        logger.error(f"Failed to delete file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.patch("/{pod_name}/files/move")
+async def move_file(
+    pod_name: str,
+    source: str = Query(..., description="源路径"),
+    destination: str = Query(..., description="目标路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    移动或重命名文件
+
+    - **pod_name**: Pod 名称
+    - **source**: 源路径
+    - **destination**: 目标路径
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        pod_file_manager.move_file(pod_name, source, destination)
+        return {
+            "status": "success",
+            "message": "File moved successfully",
+            "source": source,
+            "destination": destination
+        }
+    except Exception as e:
+        logger.error(f"Failed to move file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{pod_name}/files/copy")
+async def copy_file(
+    pod_name: str,
+    source: str = Query(..., description="源路径"),
+    destination: str = Query(..., description="目标路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    复制文件
+
+    - **pod_name**: Pod 名称
+    - **source**: 源路径
+    - **destination**: 目标路径
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        pod_file_manager.copy_file(pod_name, source, destination)
+        return {
+            "status": "success",
+            "message": "File copied successfully",
+            "source": source,
+            "destination": destination
+        }
+    except Exception as e:
+        logger.error(f"Failed to copy file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Dependency injection functions
+def get_current_user():
+    """获取当前用户（从 main.py 导入）"""
+    from app.main import get_current_user as _get_current_user
+    return _get_current_user
+
+
+def get_pod_file_manager():
+    """获取 Pod 文件管理器实例"""
+    from app.main import pod_file_manager
+    return pod_file_manager

@@ -13,7 +13,10 @@ from app.core.k8s_ingress import K8sIngressManager
 from app.core.k8s_tcp_proxy import K8sTCPProxyManager
 from app.core.redis_lock import RedisLock, RedisConnectionPool
 from app.core.token_manager import TokenManager
-from app.api.v1 import pods, health, monitor
+from app.core.pod_file_manager import PodFileManager
+from app.core.office_manager import OnlyOfficeManager
+from app.utils.office_token import OfficeTokenManager
+from app.api.v1 import pods, health, monitor, files, office
 
 # Configure logging
 logging.basicConfig(
@@ -28,20 +31,24 @@ ingress_manager = None
 tcp_proxy_manager = None
 redis_client = None
 token_manager = None
+pod_file_manager = None
+office_manager = None
+office_token_manager = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager"""
     global k8s_manager, ingress_manager, tcp_proxy_manager, redis_client, token_manager
-    
+    global pod_file_manager, office_manager, office_token_manager
+
     # Startup
     logger.info("Starting VNC Pod Manager API")
-    
+
     # Initialize K8s client
     k8s_manager = K8sManager()
     ingress_manager = K8sIngressManager(k8s_manager)
     tcp_proxy_manager = K8sTCPProxyManager(k8s_manager)
-    
+
     # Initialize Redis client
     redis_client = RedisConnectionPool.get_client(
         host=settings.redis_host,
@@ -49,17 +56,36 @@ async def lifespan(app: FastAPI):
         db=settings.redis_db,
         password=settings.redis_password
     )
-    
+
     # Initialize Token Manager
     token_manager = TokenManager(redis_client=redis_client)
-    
+
+    # Initialize File Manager
+    pod_file_manager = PodFileManager(
+        k8s_client=k8s_manager,
+        namespace=settings.k8s_namespace_pods
+    )
+
+    # Initialize OnlyOffice Token Manager
+    office_token_manager = OfficeTokenManager(
+        secret_key=settings.jwt_secret_key
+    )
+
+    # Initialize OnlyOffice Manager
+    office_manager = OnlyOfficeManager(
+        onlyoffice_url=settings.onlyoffice_url,
+        api_base_url=settings.api_base_url,
+        token_manager=office_token_manager
+    )
+
     # Ensure namespaces exist
     k8s_manager.create_namespace_if_not_exists(settings.k8s_namespace_pods)
-    
+
+    logger.info("File and OnlyOffice managers initialized")
     logger.info("VNC Pod Manager API started successfully")
-    
+
     yield
-    
+
     # Shutdown
     logger.info("Shutting down VNC Pod Manager API")
     if redis_client:
@@ -604,6 +630,10 @@ api_request_duration = Histogram('vnc_api_request_duration_seconds', 'API reques
 async def get_metrics():
     """Prometheus metrics endpoint"""
     return prometheus_client.generate_latest()
+
+# Register new routers
+app.include_router(files.router, prefix="/api/v1")
+app.include_router(office.router, prefix="/api/v1")
 
 if __name__ == "__main__":
     uvicorn.run(

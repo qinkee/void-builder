@@ -45,6 +45,16 @@ class Settings(BaseSettings):
     secret_key: str = "your-secret-key-change-in-production"
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 1440  # 24 hours
+
+    # JWT Settings for OnlyOffice
+    jwt_secret_key: str = "your-jwt-secret-key-change-in-production"
+
+    # OnlyOffice Settings
+    onlyoffice_url: str = "http://onlyoffice:9980"
+    onlyoffice_public_url: str = "http://localhost:9980"
+
+    # API Base URL (for OnlyOffice callbacks)
+    api_base_url: str = "http://localhost:8000"
     
     # Resource Limits
     default_cpu_request: str = "500m"
