@@ -1,0 +1,400 @@
+FROM --platform=linux/amd64 node:22-bullseye-slim
+
+# Set timezone and locale
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=Asia/Shanghai
+ENV LANG=en_US.UTF-8
+ENV LANGUAGE=en_US:en
+ENV LC_ALL=en_US.UTF-8
+
+# Update and install base packages
+RUN apt-get update && apt-get install -y \
+    wget \
+    curl \
+    git \
+    sudo \
+    tzdata \
+    locales \
+    ca-certificates \
+    gnupg \
+    jq \
+    vim \
+    procps \
+    net-tools \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Set locale
+RUN locale-gen en_US.UTF-8
+
+# Upgrade npm to latest version
+RUN npm install -g npm@latest && \
+    node --version && \
+    npm --version
+
+# Install im-platform-mcp globally
+RUN npm install -g im-platform-mcp && \
+    npm list -g im-platform-mcp
+
+# Install Claude Code and Happy CLI globally
+RUN npm install -g @anthropic-ai/claude-code && \
+    npm install -g happy-coder
+
+# Set environment variables for Anthropic and Happy
+ENV ANTHROPIC_BASE_URL=https://api.moonshot.cn/anthropic
+ENV ANTHROPIC_AUTH_TOKEN=sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ
+ENV ANTHROPIC_MODEL=kimi-k2-turbo-preview
+ENV ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking
+ENV HAPPY_SERVER_URL=https://happy.shadanai.com
+ENV HAPPY_WEBAPP_URL=https://happy.shadanai.com
+
+# Create non-root user
+RUN useradd -m -s /bin/bash nodeuser && \
+    echo "nodeuser:nodeuser" | chpasswd && \
+    usermod -aG sudo nodeuser && \
+    echo "nodeuser ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# Add environment variables to nodeuser's bashrc
+USER nodeuser
+WORKDIR /home/nodeuser
+
+RUN echo "# Environment variables for Anthropic and Happy" >> /home/nodeuser/.bashrc && \
+    echo "export ANTHROPIC_BASE_URL=https://api.moonshot.cn/anthropic" >> /home/nodeuser/.bashrc && \
+    echo "export ANTHROPIC_AUTH_TOKEN=sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ" >> /home/nodeuser/.bashrc && \
+    echo "export ANTHROPIC_MODEL=kimi-k2-turbo-preview" >> /home/nodeuser/.bashrc && \
+    echo "export ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking" >> /home/nodeuser/.bashrc && \
+    echo "export HAPPY_SERVER_URL=https://happy.shadanai.com" >> /home/nodeuser/.bashrc && \
+    echo "export HAPPY_WEBAPP_URL=https://happy.shadanai.com" >> /home/nodeuser/.bashrc
+
+# Create workspace directory
+RUN mkdir -p /home/nodeuser/workspace
+
+USER root
+
+# Install FileBrowser
+ENV FILEBROWSER_VERSION=v2.27.0
+RUN wget -q https://github.com/filebrowser/filebrowser/releases/download/${FILEBROWSER_VERSION}/linux-amd64-filebrowser.tar.gz && \
+    tar -xzf linux-amd64-filebrowser.tar.gz && \
+    mv filebrowser /usr/local/bin/ && \
+    rm linux-amd64-filebrowser.tar.gz && \
+    chmod +x /usr/local/bin/filebrowser
+
+# Set FileBrowser environment variables (for local dev/test)
+ENV FILEBROWSER_PORT=8080
+ENV FILEBROWSER_ROOT=/home/nodeuser/workspace
+ENV FILEBROWSER_USER=admin
+ENV FILEBROWSER_PASSWORD=admin
+
+# Create FileBrowser custom branding directory
+RUN mkdir -p /opt/filebrowser-branding
+
+# Create custom JS for Office file preview buttons
+RUN cat > /opt/filebrowser-branding/custom.js <<'JSEOF'
+(function() {
+  const OFFICE_BRIDGE_PORT = window.location.hostname === 'localhost' ? '8081' : window.location.port || '8081';
+  const OFFICE_BRIDGE_URL = `http://${window.location.hostname}:${OFFICE_BRIDGE_PORT}`;
+
+  const OFFICE_EXTENSIONS = ['.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.odt', '.ods', '.odp'];
+
+  function isOfficeFile(filename) {
+    return OFFICE_EXTENSIONS.some(ext => filename.toLowerCase().endsWith(ext));
+  }
+
+  function addPreviewButtons() {
+    const fileItems = document.querySelectorAll('[data-dir="false"]');
+
+    fileItems.forEach(item => {
+      if (item.querySelector('.office-preview-btn')) return;
+
+      const nameEl = item.querySelector('p');
+      if (!nameEl) return;
+
+      const filename = nameEl.textContent.trim();
+      if (!isOfficeFile(filename)) return;
+
+      const path = item.getAttribute('aria-label') || filename;
+      const currentPath = window.location.hash.replace('#', '') || '/';
+      const fullPath = currentPath === '/' ? `/${filename}` : `${currentPath}/${filename}`;
+
+      const btn = document.createElement('button');
+      btn.className = 'office-preview-btn';
+      btn.innerHTML = '👁️ 预览';
+      btn.style.cssText = `
+        background: #28a745;
+        color: white;
+        border: none;
+        padding: 4px 12px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 12px;
+        margin-left: 10px;
+      `;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        window.open(`${OFFICE_BRIDGE_URL}/preview?file=${encodeURIComponent(fullPath)}`, '_blank');
+      };
+
+      const actionsDiv = item.querySelector('div');
+      if (actionsDiv) {
+        actionsDiv.style.display = 'flex';
+        actionsDiv.style.alignItems = 'center';
+        actionsDiv.appendChild(btn);
+      }
+    });
+  }
+
+  const observer = new MutationObserver(() => {
+    addPreviewButtons();
+  });
+
+  function init() {
+    addPreviewButtons();
+    const mainContent = document.querySelector('#listing') || document.querySelector('main') || document.body;
+    observer.observe(mainContent, { childList: true, subtree: true });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    setTimeout(init, 1000);
+  }
+})();
+JSEOF
+
+# Create custom HTML header to inject the script
+RUN cat > /opt/filebrowser-branding/header.html <<'HTMLEOF'
+<script src="/api/branding/js/custom.js"></script>
+HTMLEOF
+
+# Create FileBrowser startup script
+RUN cat > /usr/local/bin/start-filebrowser.sh <<'EOF'
+#!/bin/bash
+DB_PATH="/tmp/filebrowser.db"
+BRANDING_DIR="/opt/filebrowser-branding"
+
+echo "[FileBrowser] Starting on port ${FILEBROWSER_PORT}..."
+echo "[FileBrowser] Root directory: ${FILEBROWSER_ROOT}"
+echo "[FileBrowser] Username: ${FILEBROWSER_USER}"
+echo "[FileBrowser] Access URL: http://localhost:${FILEBROWSER_PORT}"
+
+# Initialize database and create user if not exists
+if [ ! -f "$DB_PATH" ]; then
+    echo "[FileBrowser] Initializing database..."
+    filebrowser config init --database "$DB_PATH" >/dev/null 2>&1
+    filebrowser config set --database "$DB_PATH" --address "0.0.0.0" --port "${FILEBROWSER_PORT}" --root "${FILEBROWSER_ROOT}" >/dev/null 2>&1
+    filebrowser config set --database "$DB_PATH" --branding.files "$BRANDING_DIR" >/dev/null 2>&1
+    filebrowser users add "${FILEBROWSER_USER}" "${FILEBROWSER_PASSWORD}" --database "$DB_PATH" --perm.admin >/dev/null 2>&1
+    echo "[FileBrowser] User created: ${FILEBROWSER_USER}"
+fi
+
+# Start FileBrowser service
+nohup filebrowser \
+  --database "$DB_PATH" \
+  --log /tmp/filebrowser.log > /tmp/filebrowser.out 2>&1 &
+
+echo "[FileBrowser] Started with PID $!"
+echo "[FileBrowser] Log file: /tmp/filebrowser.log"
+EOF
+
+RUN chmod +x /usr/local/bin/start-filebrowser.sh
+
+# Install Office Bridge service
+ENV OFFICE_BRIDGE_PORT=8081
+ENV ONLYOFFICE_URL=http://localhost:9980
+ENV ONLYOFFICE_PUBLIC_URL=http://localhost:9980
+
+# Create Office Bridge directory and install dependencies
+RUN mkdir -p /opt/office-bridge && cd /opt/office-bridge && npm install express
+
+# Copy Office Bridge script
+COPY office-bridge.js /opt/office-bridge/office-bridge.js
+RUN chmod 644 /opt/office-bridge/office-bridge.js
+
+# Create Office Bridge startup script
+RUN cat > /usr/local/bin/start-office-bridge.sh <<'EOF'
+#!/bin/bash
+echo "[Office Bridge] Starting on port ${OFFICE_BRIDGE_PORT}..."
+echo "[Office Bridge] FileBrowser: http://localhost:${FILEBROWSER_PORT}"
+echo "[Office Bridge] OnlyOffice: ${ONLYOFFICE_URL}"
+
+cd /opt/office-bridge && nohup node office-bridge.js > /tmp/office-bridge.log 2>&1 &
+
+echo "[Office Bridge] Started with PID $!"
+echo "[Office Bridge] Log file: /tmp/office-bridge.log"
+EOF
+
+RUN chmod +x /usr/local/bin/start-office-bridge.sh
+
+# Create README for container usage
+RUN cat > /home/nodeuser/README.md <<'EOF'
+# Node Development Container
+
+This container includes:
+- Node.js (LTS version)
+- Claude Code CLI
+- Happy CLI
+- im-platform-mcp
+- **FileBrowser** (Web-based file manager)
+
+## Pre-configured Environment Variables
+
+The following environment variables are already set:
+- `ANTHROPIC_BASE_URL`: https://api.moonshot.cn/anthropic
+- `ANTHROPIC_AUTH_TOKEN`: sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ
+- `ANTHROPIC_MODEL`: kimi-k2-turbo-preview
+- `ANTHROPIC_SMALL_FAST_MODEL`: kimi-k2-thinking
+- `HAPPY_SERVER_URL`: https://happy.shadanai.com
+- `HAPPY_WEBAPP_URL`: https://happy.shadanai.com
+
+## FileBrowser (Web File Manager)
+
+FileBrowser provides a web interface to manage files in your workspace.
+
+**Access:**
+- URL: http://localhost:8080 (or container IP:8080)
+- Username: `admin`
+- Password: `admin`
+
+**Manual Start/Stop:**
+```bash
+# Start FileBrowser
+start-filebrowser.sh
+
+# Stop FileBrowser
+pkill filebrowser
+
+# View logs
+tail -f /tmp/filebrowser.log
+```
+
+**Customize Settings:**
+```bash
+# Change port
+export FILEBROWSER_PORT=9090
+
+# Change root directory
+export FILEBROWSER_ROOT=/path/to/directory
+
+# Change credentials
+export FILEBROWSER_USER=myuser
+export FILEBROWSER_PASSWORD=mypassword
+
+# Restart with new settings
+pkill filebrowser && start-filebrowser.sh
+```
+
+## Usage
+
+### Claude Code
+```bash
+# Interactive mode
+claude-code
+
+# Run a specific command
+claude-code "your command here"
+```
+
+### Happy CLI
+```bash
+# Start happy
+happy
+
+# With specific options
+happy --help
+```
+
+### im-platform-mcp
+```bash
+# Check installation
+npm list -g im-platform-mcp
+```
+
+## Workspace
+
+Your workspace is located at: `/home/nodeuser/workspace`
+
+All files in this directory are accessible via FileBrowser web interface.
+
+EOF
+
+RUN chown nodeuser:nodeuser /home/nodeuser/README.md
+
+# Create container entrypoint script
+RUN cat > /usr/local/bin/docker-entrypoint.sh <<'EOF'
+#!/bin/bash
+set -e
+
+# Display welcome message
+echo "========================================"
+echo "  Node.js Development Container"
+echo "========================================"
+echo ""
+echo "Installed tools:"
+echo "  - Node.js $(node --version)"
+echo "  - npm $(npm --version)"
+echo "  - Claude Code"
+echo "  - Happy CLI"
+echo "  - im-platform-mcp"
+echo "  - FileBrowser"
+echo "  - Office Bridge"
+echo ""
+
+# Start FileBrowser if not already running
+if ! pgrep -x "filebrowser" > /dev/null; then
+    echo "Starting FileBrowser..."
+    start-filebrowser.sh
+    sleep 2
+    echo ""
+fi
+
+# Show FileBrowser status
+if pgrep -x "filebrowser" > /dev/null; then
+    echo "✓ FileBrowser is running"
+    echo "  Access: http://localhost:${FILEBROWSER_PORT}"
+    echo "  Login: ${FILEBROWSER_USER} / ${FILEBROWSER_PASSWORD}"
+else
+    echo "✗ FileBrowser failed to start"
+    echo "  Check logs: tail -f /tmp/filebrowser.log"
+fi
+
+echo ""
+
+# Start Office Bridge if not already running
+if ! pgrep -f "office-bridge.js" > /dev/null; then
+    echo "Starting Office Bridge..."
+    start-office-bridge.sh
+    sleep 2
+    echo ""
+fi
+
+# Show Office Bridge status
+if pgrep -f "office-bridge.js" > /dev/null; then
+    echo "✓ Office Bridge is running"
+    echo "  Access: http://localhost:${OFFICE_BRIDGE_PORT}"
+    echo "  OnlyOffice: ${ONLYOFFICE_URL}"
+else
+    echo "✗ Office Bridge failed to start"
+    echo "  Check logs: tail -f /tmp/office-bridge.log"
+fi
+
+echo ""
+echo "Workspace: ${FILEBROWSER_ROOT}"
+echo "========================================"
+echo ""
+echo "Type 'cat ~/README.md' for more information"
+echo ""
+
+# Execute the main command
+exec "$@"
+EOF
+
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+# Switch back to nodeuser
+USER nodeuser
+WORKDIR /home/nodeuser/workspace
+
+# Set entrypoint and default command
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["sleep", "infinity"]

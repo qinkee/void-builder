@@ -38,6 +38,18 @@ RUN curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - && \
 RUN npm install -g im-platform-mcp && \
     npm list -g im-platform-mcp
 
+# Install claude code and happy globally
+RUN npm install -g @anthropic-ai/claude-code && \
+    npm install -g happy-coder
+
+# Set environment variables for Anthropic and Happy
+ENV ANTHROPIC_BASE_URL=https://api.moonshot.cn/anthropic
+ENV ANTHROPIC_AUTH_TOKEN=sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ
+ENV ANTHROPIC_MODEL=kimi-k2-turbo-preview
+ENV ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking
+ENV HAPPY_SERVER_URL=https://happy.shadanai.com
+ENV HAPPY_WEBAPP_URL=https://happy.shadanai.com
+
 # Install desktop environment (XFCE4 - lightweight)
 RUN apt-get update && apt-get install -y \
     xfce4 \
@@ -118,14 +130,7 @@ RUN apt-get update && apt-get install -y jq && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-# Download and install IM components
-RUN echo "Downloading and installing IM components..." && \
-    wget -O /tmp/im-components.tar.gz https://aiim.service.thinkgs.cn/im-components/im-components.tar.gz && \
-    mkdir -p /usr/share/void/resources/app/out/vs/code/electron-sandbox/workbench && \
-    rm -rf /usr/share/void/resources/app/out/vs/code/electron-sandbox/workbench/im-components && \
-    tar -xzf /tmp/im-components.tar.gz -C /usr/share/void/resources/app/out/vs/code/electron-sandbox/workbench/ && \
-    rm /tmp/im-components.tar.gz && \
-    echo "IM components installed successfully"
+
 
 # Setup VNC - password will be set at runtime from environment variable
 USER void
@@ -324,6 +329,21 @@ EOFSCRIPT\n\
     else\n\
         echo "VOID_SK_TOKEN not provided, Void needs to be started manually"\n\
     fi\n\
+    \n\
+    # Start happy\n\
+    echo "Starting happy..."\n\
+    su - void -c "happy > /tmp/happy.log 2>&1 &" || true\n\
+    sleep 2\n\
+    if pgrep -f "happy" > /dev/null; then\n\
+        echo "Happy started successfully"\n\
+    else\n\
+        echo "WARNING: Happy may have failed to start"\n\
+        echo "Check /tmp/happy.log for details"\n\
+        if [ -f /tmp/happy.log ]; then\n\
+            echo "First 10 lines of happy.log:"\n\
+            head -10 /tmp/happy.log\n\
+        fi\n\
+    fi\n\
 else\n\
     echo "Failed to start VNC server after multiple attempts"\n\
     echo "You can manually start it by running:"\n\
@@ -404,17 +424,36 @@ RUN mkdir -p /home/void/.config/xfce4/xfconf/xfce-perchannel-xml && \
 
 USER root
 
-# System-wide screensaver disable
+# System-wide screensaver disable and environment variables
 RUN echo "export DISPLAY=:1" >> /etc/profile && \
     echo "xset -dpms" >> /etc/profile && \
     echo "xset s noblank" >> /etc/profile && \
     echo "xset s off" >> /etc/profile && \
+    echo "# Environment variables for Anthropic and Happy" >> /etc/profile && \
+    echo "export ANTHROPIC_BASE_URL=https://api.moonshot.cn/anthropic" >> /etc/profile && \
+    echo "export ANTHROPIC_AUTH_TOKEN=sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ" >> /etc/profile && \
+    echo "export ANTHROPIC_MODEL=kimi-k2-turbo-preview" >> /etc/profile && \
+    echo "export ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking" >> /etc/profile && \
+    echo "export HAPPY_SERVER_URL=https://happy.shadanai.com" >> /etc/profile && \
+    echo "export HAPPY_WEBAPP_URL=https://happy.shadanai.com" >> /etc/profile && \
     echo "# Disable screensaver" > /etc/X11/Xsession.d/100-disable-screensaver && \
     echo "xset -dpms" >> /etc/X11/Xsession.d/100-disable-screensaver && \
     echo "xset s noblank" >> /etc/X11/Xsession.d/100-disable-screensaver && \
     echo "xset s off" >> /etc/X11/Xsession.d/100-disable-screensaver && \
     echo "xset s 0 0" >> /etc/X11/Xsession.d/100-disable-screensaver && \
     chmod +x /etc/X11/Xsession.d/100-disable-screensaver
+
+# Add environment variables to void user's bashrc
+USER void
+RUN echo "# Environment variables for Anthropic and Happy" >> /home/void/.bashrc && \
+    echo "export ANTHROPIC_BASE_URL=https://api.moonshot.cn/anthropic" >> /home/void/.bashrc && \
+    echo "export ANTHROPIC_AUTH_TOKEN=sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ" >> /home/void/.bashrc && \
+    echo "export ANTHROPIC_MODEL=kimi-k2-turbo-preview" >> /home/void/.bashrc && \
+    echo "export ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking" >> /home/void/.bashrc && \
+    echo "export HAPPY_SERVER_URL=https://happy.shadanai.com" >> /home/void/.bashrc && \
+    echo "export HAPPY_WEBAPP_URL=https://happy.shadanai.com" >> /home/void/.bashrc
+
+USER root
 
 # Expose ports
 EXPOSE 5901 6080 22

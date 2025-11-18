@@ -1,0 +1,222 @@
+---
+# Kubernetes 部署示例 - Node 开发环境 Pod
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: node-dev-pod
+  labels:
+    app: node-dev
+    environment: development
+spec:
+  containers:
+  - name: node-dev
+    image: 192.168.10.252:31832/dev/node-claude:latest
+    imagePullPolicy: Always
+
+    # 端口配置
+    ports:
+    - containerPort: 8080
+      name: filebrowser
+      protocol: TCP
+    - containerPort: 8081
+      name: office-bridge
+      protocol: TCP
+    - containerPort: 3000
+      name: app
+      protocol: TCP
+
+    # 保持容器运行（使用默认 entrypoint，会自动启动 FileBrowser）
+    stdin: true
+    tty: true
+
+    # 环境变量（可以覆盖镜像中的默认值）
+    env:
+    # FileBrowser 配置
+    - name: FILEBROWSER_PORT
+      value: "8080"
+    - name: FILEBROWSER_USER
+      value: "admin"
+    - name: FILEBROWSER_PASSWORD
+      value: "admin"
+    - name: FILEBROWSER_ROOT
+      value: "/home/nodeuser/workspace"
+
+    # Office Bridge 配置
+    - name: OFFICE_BRIDGE_PORT
+      value: "8081"
+    - name: ONLYOFFICE_URL
+      value: "http://onlyoffice-service:80"
+
+    # Anthropic 配置
+    - name: ANTHROPIC_BASE_URL
+      value: "https://api.moonshot.cn/anthropic"
+    - name: ANTHROPIC_AUTH_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: anthropic-secret
+          key: token
+          optional: true  # 如果 secret 不存在，使用镜像中的默认值
+    - name: ANTHROPIC_MODEL
+      value: "kimi-k2-turbo-preview"
+    - name: ANTHROPIC_SMALL_FAST_MODEL
+      value: "kimi-k2-thinking"
+
+    # Happy 配置
+    - name: HAPPY_SERVER_URL
+      value: "https://happy.shadanai.com"
+    - name: HAPPY_WEBAPP_URL
+      value: "https://happy.shadanai.com"
+
+    # 资源限制
+    resources:
+      requests:
+        memory: "512Mi"
+        cpu: "500m"
+      limits:
+        memory: "2Gi"
+        cpu: "2000m"
+
+    # 挂载卷
+    volumeMounts:
+    - name: workspace
+      mountPath: /home/nodeuser/workspace
+
+    # 工作目录
+    workingDir: /home/nodeuser/workspace
+
+    # 健康检查
+    livenessProbe:
+      exec:
+        command:
+        - /bin/bash
+        - -c
+        - "ps aux | grep -v grep | grep sleep"
+      initialDelaySeconds: 10
+      periodSeconds: 30
+
+    readinessProbe:
+      exec:
+        command:
+        - /bin/bash
+        - -c
+        - "node --version"
+      initialDelaySeconds: 5
+      periodSeconds: 10
+
+  volumes:
+  - name: workspace
+    emptyDir: {}
+    # 或使用 PersistentVolumeClaim
+    # persistentVolumeClaim:
+    #   claimName: node-dev-workspace-pvc
+
+  # 如果私有仓库需要认证
+  # imagePullSecrets:
+  # - name: registry-secret
+
+---
+# Secret 示例（可选）
+# 使用 kubectl create secret 命令创建，而不是直接在 YAML 中定义
+
+# kubectl create secret generic anthropic-secret \
+#   --from-literal=token=your-actual-token-here
+
+---
+# Service 示例（暴露 FileBrowser 和应用端口）
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-dev-service
+spec:
+  type: NodePort
+  selector:
+    app: node-dev
+  ports:
+  - protocol: TCP
+    port: 8080
+    targetPort: 8080
+    nodePort: 30080
+    name: filebrowser
+  - protocol: TCP
+    port: 8081
+    targetPort: 8081
+    nodePort: 30081
+    name: office-bridge
+  - protocol: TCP
+    port: 3000
+    targetPort: 3000
+    nodePort: 30300
+    name: app
+
+---
+# PersistentVolumeClaim 示例（如果需要持久化存储）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: node-dev-workspace-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  # storageClassName: your-storage-class
+
+---
+# Deployment 示例（如果需要多副本）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: node-dev-deployment
+  labels:
+    app: node-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: node-dev
+  template:
+    metadata:
+      labels:
+        app: node-dev
+    spec:
+      containers:
+      - name: node-dev
+        image: 192.168.10.252:31832/dev/node-claude:latest
+        imagePullPolicy: Always
+        stdin: true
+        tty: true
+        ports:
+        - containerPort: 8080
+          name: filebrowser
+        - containerPort: 3000
+          name: app
+        env:
+        # FileBrowser 配置
+        - name: FILEBROWSER_PORT
+          value: "8080"
+        - name: FILEBROWSER_USER
+          value: "admin"
+        - name: FILEBROWSER_PASSWORD
+          value: "admin"
+        # Anthropic 配置
+        - name: ANTHROPIC_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: anthropic-secret
+              key: token
+              optional: true
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "2000m"
+        volumeMounts:
+        - name: workspace
+          mountPath: /home/nodeuser/workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
