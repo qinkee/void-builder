@@ -1,0 +1,179 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vnc-system
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: onlyoffice-data
+  namespace: vnc-system
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  storageClassName: standard
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: onlyoffice-config
+  namespace: vnc-system
+data:
+  # OnlyOffice JWT settings
+  JWT_ENABLED: "false"  # 禁用OnlyOffice自己的JWT，我们用API层面的token
+  JWT_SECRET: "your-jwt-secret"
+  JWT_HEADER: "Authorization"
+
+  # Database settings (使用内置PostgreSQL)
+  DB_TYPE: "postgres"
+  DB_HOST: "localhost"
+  DB_PORT: "5432"
+  DB_NAME: "onlyoffice"
+  DB_USER: "onlyoffice"
+
+  # Redis settings (使用内置Redis)
+  REDIS_SERVER_HOST: "localhost"
+  REDIS_SERVER_PORT: "6379"
+
+  # RabbitMQ settings (使用内置RabbitMQ)
+  AMQP_URI: "amqp://guest:guest@localhost"
+
+  # Document server settings
+  WOPI_ENABLED: "false"
+  USE_UNAUTHORIZED_STORAGE: "true"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: onlyoffice-secret
+  namespace: vnc-system
+type: Opaque
+stringData:
+  DB_PWD: "onlyoffice_password"
+  JWT_SECRET: "your-very-secure-jwt-secret-change-in-production"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: onlyoffice
+  namespace: vnc-system
+  labels:
+    app: onlyoffice
+spec:
+  replicas: 1  # OnlyOffice社区版推荐单实例
+  strategy:
+    type: Recreate  # 使用Recreate避免多实例冲突
+  selector:
+    matchLabels:
+      app: onlyoffice
+  template:
+    metadata:
+      labels:
+        app: onlyoffice
+    spec:
+      containers:
+      - name: onlyoffice
+        image: onlyoffice/documentserver:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 80
+          protocol: TCP
+        - name: https
+          containerPort: 443
+          protocol: TCP
+        envFrom:
+        - configMapRef:
+            name: onlyoffice-config
+        - secretRef:
+            name: onlyoffice-secret
+        resources:
+          requests:
+            cpu: 1000m
+            memory: 2Gi
+          limits:
+            cpu: 2000m
+            memory: 4Gi
+        volumeMounts:
+        - name: data
+          mountPath: /var/www/onlyoffice/Data
+        - name: logs
+          mountPath: /var/log/onlyoffice
+        - name: cache
+          mountPath: /var/lib/onlyoffice/documentserver/App_Data/cache/files
+        livenessProbe:
+          httpGet:
+            path: /healthcheck
+            port: 80
+          initialDelaySeconds: 60
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 5
+        readinessProbe:
+          httpGet:
+            path: /healthcheck
+            port: 80
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        securityContext:
+          privileged: false
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: onlyoffice-data
+      - name: logs
+        emptyDir: {}
+      - name: cache
+        emptyDir:
+          sizeLimit: 5Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: onlyoffice
+  namespace: vnc-system
+  labels:
+    app: onlyoffice
+spec:
+  type: ClusterIP
+  ports:
+  - name: http
+    port: 9980
+    targetPort: 80
+    protocol: TCP
+  - name: https
+    port: 443
+    targetPort: 443
+    protocol: TCP
+  selector:
+    app: onlyoffice
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: onlyoffice-nodeport
+  namespace: vnc-system
+  labels:
+    app: onlyoffice
+spec:
+  type: NodePort
+  ports:
+  - name: http
+    port: 9980
+    targetPort: 80
+    nodePort: 30980
+    protocol: TCP
+  selector:
+    app: onlyoffice
