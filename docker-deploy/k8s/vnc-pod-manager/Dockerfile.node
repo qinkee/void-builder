@@ -1,0 +1,76 @@
+FROM --platform=linux/amd64 node:22-bullseye-slim
+
+# docker build -f Dockerfile.node -t 192.168.10.252:31832/dev/node-claude:latest .
+
+# Set timezone and locale
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=Asia/Shanghai
+ENV LANG=en_US.UTF-8
+ENV LANGUAGE=en_US:en
+
+# Configure Chinese mirror sources for faster downloads (Aliyun mirror)
+# Use [trusted=yes] to bypass GPG signature verification
+RUN echo "deb [trusted=yes] http://mirrors.aliyun.com/debian/ bullseye main contrib non-free" > /etc/apt/sources.list && \
+    echo "deb [trusted=yes] http://mirrors.aliyun.com/debian/ bullseye-updates main contrib non-free" >> /etc/apt/sources.list && \
+    echo "deb [trusted=yes] http://mirrors.aliyun.com/debian-security bullseye-security main contrib non-free" >> /etc/apt/sources.list
+
+# Install Python 3 and pip
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    python3 \
+    python3-pip \
+    python3-venv \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Upgrade npm to latest version
+RUN npm install -g npm@latest && \
+    node --version && \
+    npm --version
+
+# Install Claude Code and Happy CLI
+# Copy local happy-cli tarball
+COPY happy-cli/happy-coder-0.11.10.tgz /tmp/happy-coder.tgz
+
+RUN npm install -g @anthropic-ai/claude-code && \
+    npm install -g /tmp/happy-coder.tgz && \
+    rm /tmp/happy-coder.tgz
+
+# Copy scripts
+COPY init-happy.sh /usr/local/bin/init-happy.sh
+COPY list-sessions.sh /usr/local/bin/list-sessions.sh
+COPY auto-resume.sh /usr/local/bin/auto-resume.sh
+RUN chmod +x /usr/local/bin/init-happy.sh /usr/local/bin/list-sessions.sh /usr/local/bin/auto-resume.sh
+
+# Verify installations
+RUN python3 --version && \
+    python3 -m pip --version
+
+# Set environment variables for Anthropic and Happy
+ENV ANTHROPIC_BASE_URL=https://api.moonshot.cn/anthropic
+ENV ANTHROPIC_AUTH_TOKEN=sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ
+ENV ANTHROPIC_MODEL=kimi-k2-turbo-preview
+ENV ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking
+ENV HAPPY_SERVER_URL=https://happy.shadanai.com
+ENV HAPPY_WEBAPP_URL=https://happy.shadanai.com
+ENV HAPPY_DEFAULT_AUTH_METHOD=web
+
+# Happy auth credentials (override via environment or mount volume)
+ENV HAPPY_HOME_DIR=/root/.happy
+# ENV HAPPY_AUTH_TOKEN=""
+# ENV HAPPY_AUTH_PUBLIC_KEY=""
+# ENV HAPPY_AUTH_MACHINE_KEY=""
+# ENV HAPPY_MACHINE_ID=""
+
+# Create directories
+RUN mkdir -p /root/workspace /root/.happy /root/.claude
+
+# Use root user
+USER root
+WORKDIR /root/workspace
+
+# Volume for persistent Happy data and Claude sessions
+VOLUME ["/root/.happy", "/root/.claude"]
+
+# Set entrypoint and default command
+CMD ["/usr/local/bin/init-happy.sh"]

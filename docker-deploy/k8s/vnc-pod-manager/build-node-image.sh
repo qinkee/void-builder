@@ -79,13 +79,43 @@ if [ "${DOCKER_CONTEXT}" == "." ]; then
     DOCKER_CONTEXT=$(pwd)
 fi
 
+# Prepare build context with happy-cli source
+HAPPY_CLI_PATH=""
+if [ -d "${DOCKER_CONTEXT}/happy-cli" ]; then
+    print_info "Found happy-cli in build context, will use local source"
+    HAPPY_CLI_PATH="${DOCKER_CONTEXT}/happy-cli"
+elif [ -d "../../happy-cli" ]; then
+    # Try relative path from vnc-pod-manager to happy-cli
+    HAPPY_CLI_ABS=$(cd ../../happy-cli && pwd)
+    print_info "Found happy-cli at ${HAPPY_CLI_ABS}, copying to build context..."
+    cp -r "${HAPPY_CLI_ABS}" "${DOCKER_CONTEXT}/happy-cli"
+    HAPPY_CLI_PATH="${DOCKER_CONTEXT}/happy-cli"
+elif [ -d "/Users/david/ThinkgsProjects/shadan/happy-cli" ]; then
+    # Try absolute path
+    print_info "Found happy-cli at /Users/david/ThinkgsProjects/shadan/happy-cli, copying to build context..."
+    cp -r "/Users/david/ThinkgsProjects/shadan/happy-cli" "${DOCKER_CONTEXT}/happy-cli"
+    HAPPY_CLI_PATH="${DOCKER_CONTEXT}/happy-cli"
+else
+    print_warn "No local happy-cli source found, will install from npm"
+fi
+
 # Build the image
+BUILD_SUCCESS=0
 docker build ${BUILD_PLATFORM} ${NO_CACHE} \
     -t ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} \
     -f ${DOCKERFILE_PATH} \
     ${DOCKER_CONTEXT}
+BUILD_SUCCESS=$?
 
-if [ $? -eq 0 ]; then
+# Clean up copied happy-cli if we created it
+if [ -n "${HAPPY_CLI_PATH}" ] && [ "${HAPPY_CLI_PATH}" != "${DOCKER_CONTEXT}/happy-cli" ]; then
+    if [ -d "${DOCKER_CONTEXT}/happy-cli" ]; then
+        print_info "Cleaning up copied happy-cli from build context..."
+        rm -rf "${DOCKER_CONTEXT}/happy-cli"
+    fi
+fi
+
+if [ ${BUILD_SUCCESS} -eq 0 ]; then
     print_info "Successfully built Node image"
 else
     print_error "Failed to build Node image"

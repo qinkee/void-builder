@@ -1,0 +1,43 @@
+version: '3.8'
+
+services:
+  happy-node:
+    build:
+      context: .
+      dockerfile: Dockerfile.node
+    image: 192.168.10.252:31832/dev/node-claude:latest
+    container_name: happy-node-dev
+    environment:
+      # Anthropic/Claude settings
+      ANTHROPIC_BASE_URL: https://api.moonshot.cn/anthropic
+      ANTHROPIC_AUTH_TOKEN: sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ
+      ANTHROPIC_MODEL: kimi-k2-turbo-preview
+      ANTHROPIC_SMALL_FAST_MODEL: kimi-k2-thinking
+
+      # Happy server settings
+      HAPPY_SERVER_URL: https://happy.shadanai.com
+      HAPPY_WEBAPP_URL: https://happy.shadanai.com
+      HAPPY_DEFAULT_AUTH_METHOD: web
+
+      # Happy authentication (REQUIRED - see README)
+      # HAPPY_AUTH_TOKEN: "your-auth-token-here"
+      # HAPPY_AUTH_PUBLIC_KEY: "your-public-key-base64"
+      # HAPPY_AUTH_MACHINE_KEY: "your-machine-key-base64"
+      # HAPPY_MACHINE_ID: "optional-machine-id"
+
+    volumes:
+      # Persistent storage for Happy credentials and state
+      - happy-data:/root/.happy
+      # Persistent storage for Claude sessions (required for --resume)
+      - claude-sessions:/root/.claude
+      # Optional: mount workspace
+      # - ./workspace:/root/workspace
+    restart: unless-stopped
+    # ports:
+    #   - "3000:3000"  # If happy daemon exposes ports
+
+volumes:
+  happy-data:
+    driver: local
+  claude-sessions:
+    driver: local

@@ -185,3 +185,14 @@ For issues related to:
 - Docker setup: Check this README
 - Void editor: https://github.com/TIMtechnology/void-builder
 - VNC issues: Check container logs with `./run.sh logs`
+
+
+
+# 调试命令
+ docker run -d --name happy-test \
+     -v happy-data:/root/.happy \
+     -v happy-logs:/root/.happy/logs \
+     node-claude-local:v0.11.10 \
+     tail -f /dev/null
+
+  

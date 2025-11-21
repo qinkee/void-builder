@@ -3,6 +3,8 @@ from kubernetes.client.rest import ApiException
 from typing import Optional, Dict, List, Any
 import logging
 import random
+import hashlib
+import base64
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -64,6 +66,26 @@ class K8sManager:
             else:
                 raise
     
+    def _convert_business_key_to_happy_secret(self, business_key: str) -> str:
+        """
+        Convert business system key to Happy CLI secret key format
+        
+        Uses SHA256 hash to convert the business key to a 32-byte secret key,
+        then base64 encodes it for use as HAPPY_PUBLIC_KEY environment variable.
+        
+        Args:
+            business_key: The business system key (e.g., sk-...)
+            
+        Returns:
+            Base64-encoded 32-byte secret key
+        """
+        # Use SHA256 hash to generate 32-byte secret key
+        hash_bytes = hashlib.sha256(business_key.encode('utf-8')).digest()
+        # Base64 encode for environment variable
+        secret_key_base64 = base64.b64encode(hash_bytes).decode('utf-8')
+        logger.info(f"Converted business key to Happy secret key (first 20 chars): {secret_key_base64[:20]}...")
+        return secret_key_base64
+    
     def create_vnc_pod(self, user_id: str, token: str, api_token: str = None, resource_quota: Optional[Dict] = None) -> client.V1Pod:
         """Create a VNC Pod for a user"""
         pod_name = f"vnc-{user_id}"
@@ -87,6 +109,16 @@ class K8sManager:
             logger.info(f"VNC/SSH password set from API token: ***{vnc_password[-4:]}")
         else:
             logger.warning("Creating pod without VOID_SK_TOKEN, using default token for password")
+        
+        # Convert business key to Happy CLI secret key if api_token is provided
+        happy_secret_key = None
+        if api_token:
+            try:
+                happy_secret_key = self._convert_business_key_to_happy_secret(api_token)
+                logger.info(f"Converted API token to Happy CLI secret key for user {user_id}")
+            except Exception as e:
+                logger.warning(f"Failed to convert API token to Happy secret key: {e}")
+                happy_secret_key = None
         
         # Ensure namespace exists
         self.create_namespace_if_not_exists(namespace)
@@ -131,7 +163,10 @@ class K8sManager:
                             client.V1EnvVar(name="DISPLAY", value=":1"),
                             client.V1EnvVar(name="VNC_RESOLUTION", value="1920x1080"),
                             client.V1EnvVar(name="VNC_DEPTH", value="24")
-                        ] + ([client.V1EnvVar(name="VOID_SK_TOKEN", value=api_token)] if api_token else []),  # Only add if token exists
+                        ] + ([client.V1EnvVar(name="VOID_SK_TOKEN", value=api_token)] if api_token else []) + ([
+                            client.V1EnvVar(name="HAPPY_PUBLIC_KEY", value=happy_secret_key),
+                            client.V1EnvVar(name="HAPPY_DEFAULT_AUTH_METHOD", value="web")
+                        ] if happy_secret_key else []),  # Add Happy CLI environment variables if secret key is available
                         resources=client.V1ResourceRequirements(
                             requests={
                                 "cpu": cpu_request,
