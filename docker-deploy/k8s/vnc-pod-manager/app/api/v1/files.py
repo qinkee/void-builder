@@ -16,7 +16,7 @@ router = APIRouter(prefix="/pods", tags=["files"])
 @router.get("/{pod_name}/files")
 async def list_files(
     pod_name: str,
-    path: str = Query("/home/nodeuser/workspace", description="目录路径"),
+    path: str = Query("/root/workspace", description="目录路径"),
     user_info: dict = Depends(get_current_user),
     pod_file_manager = Depends(get_pod_file_manager)
 ):
@@ -24,7 +24,7 @@ async def list_files(
     列出 Pod 内指定目录的文件
 
     - **pod_name**: Pod 名称
-    - **path**: 目录路径（默认: /home/nodeuser/workspace）
+    - **path**: 目录路径（默认: /root/workspace）
     """
     user_id = user_info["user_id"]
 
@@ -39,6 +39,9 @@ async def list_files(
             "files": files,
             "count": len(files)
         }
+    except HTTPException:
+        # 重新抛出 HTTPException（如 404）
+        raise
     except Exception as e:
         logger.error(f"Failed to list files: {e}")
         raise HTTPException(status_code=500, detail=str(e))

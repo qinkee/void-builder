@@ -19,7 +19,7 @@ data:
   K8S_NAMESPACE_SYSTEM: "vnc-system"
   K8S_NAMESPACE_PODS: "vnc-pods"
   K8S_IMAGE_REGISTRY: "192.168.10.252:31832"
-  K8S_VNC_IMAGE: "vnc/void-desktop:latest"
+  K8S_VNC_IMAGE: "vnc/happy-claude:latest"
   
   # Redis settings
   REDIS_HOST: "10.233.227.178"  # 使用ClusterIP避免DNS解析问题

@@ -5,6 +5,9 @@ HAPPY_HOME="${HAPPY_HOME_DIR:-$HOME/.happy}"
 ACCESS_KEY_FILE="$HAPPY_HOME/access.key"
 SETTINGS_FILE="$HAPPY_HOME/settings.json"
 
+# Create workspace directory if it doesn't exist
+mkdir -p "$HOME/workspace"
+
 mkdir -p "$HAPPY_HOME/logs"
 
 # Initialize credentials from environment if provided
@@ -103,8 +106,48 @@ else
     echo "=========================================="
     echo ""
 
-    # Keep container alive for manual authentication
-    exec tail -f /dev/null
+    # Poll for credentials file creation (in case credentials are added after container start)
+    echo "Monitoring for credentials file..."
+    while [ ! -f "$ACCESS_KEY_FILE" ]; do
+        sleep 5
+    done
+    
+    echo ""
+    echo "✓ Credentials file detected! Starting daemon..."
+    
+    # Stop any existing daemon first
+    happy daemon stop 2>/dev/null || true
+    sleep 1
+    
+    # Start daemon
+    happy daemon start
+    
+    # Wait for daemon to be ready (with timeout)
+    DAEMON_READY=0
+    for i in {1..30}; do
+        if happy daemon status > /dev/null 2>&1; then
+            DAEMON_READY=1
+            echo "✓ Happy daemon started successfully"
+            break
+        fi
+        sleep 1
+    done
+    
+    if [ $DAEMON_READY -eq 0 ]; then
+        echo "⚠ Warning: Daemon did not start within 30 seconds"
+        echo "  Check logs: happy daemon logs"
+    fi
+    
+    echo ""
+    echo "=========================================="
+    echo "Container ready!"
+    echo "=========================================="
+    echo "  Status:   Online"
+    echo "  Daemon:   Running"
+    echo "  Data:     $HAPPY_HOME"
+    echo "  Sessions: $HOME/.claude"
+    echo "=========================================="
+    echo ""
 fi
 
 # Keep container running and monitor daemon health

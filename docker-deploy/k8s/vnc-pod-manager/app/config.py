@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     k8s_namespace_system: str = "vnc-system"
     k8s_namespace_pods: str = "vnc-pods"
     k8s_image_registry: str = "192.168.10.252:31832"
-    k8s_vnc_image: str = "vnc/void-desktop:latest"
+    k8s_vnc_image: str = "vnc/happy-claude:latest"
     
     # Redis Settings
     redis_host: str = "redis-service"

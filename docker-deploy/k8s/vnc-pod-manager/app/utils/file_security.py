@@ -11,9 +11,10 @@ class FileSecurityValidator:
 
     # 允许访问的基础路径
     ALLOWED_BASE_PATHS: List[str] = [
-        "/home/void",          # Void用户目录
-        "/home/nodeuser",      # 兼容nodeuser
-        "/tmp"                 # 临时目录
+        "/root",              # root 目录（PVC挂载点）
+        "/home/void",         # Void用户目录（兼容旧配置）
+        "/home/nodeuser",     # 兼容nodeuser（兼容旧配置）
+        "/tmp"                # 临时目录
     ]
 
     # 禁止访问的路径模式
@@ -22,7 +23,6 @@ class FileSecurityValidator:
         r"/etc/",         # 系统配置
         r"/proc/",        # 进程信息
         r"/sys/",         # 系统信息
-        r"/root/",        # root 目录
         r"/var/run/",     # 运行时数据
         r"/boot/",        # 启动文件
     ]

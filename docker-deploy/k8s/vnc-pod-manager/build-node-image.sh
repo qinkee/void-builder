@@ -6,7 +6,7 @@ set -e
 
 # Configuration
 DOCKER_REGISTRY="192.168.10.252:31832"
-IMAGE_NAME="dev/node-claude"
+IMAGE_NAME="vnc/happy-claude"
 IMAGE_TAG="latest"
 DOCKERFILE_PATH="./Dockerfile.node"
 

@@ -360,16 +360,94 @@ async def create_pod(
         logger.error(f"Failed to create pod for user {user_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/api/v1/pods/{pod_name}/stop")
+async def stop_pod(
+    pod_name: str,
+    user_info: dict = Depends(get_current_user)
+):
+    """
+    Stop a VNC Pod (keeps PVC for data persistence)
+    
+    - **pod_name**: Name of the pod to stop
+    - **Authorization**: Required
+    
+    This endpoint stops the pod but preserves the PVC, allowing data to be retained.
+    The pod can be recreated later and will use the same PVC.
+    """
+    user_id = user_info["user_id"]
+    
+    # Verify pod ownership
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized to stop this pod")
+    
+    try:
+        # Use distributed lock (90 seconds to account for pod termination wait)
+        lock = RedisLock(redis_client, f"stop_pod_{user_id}", timeout=90)
+        
+        with lock.acquire_context():
+            # Delete Ingress
+            ingress_manager.delete_pod_ingress(user_id)
+            
+            # Delete Service
+            k8s_manager.delete_service(f"vnc-service-{user_id}")
+            
+            # Delete Pod
+            k8s_manager.delete_pod(pod_name)
+            
+            # Wait for pod to be completely deleted (max 60 seconds)
+            import time
+            max_wait = 60
+            wait_interval = 2
+            elapsed = 0
+            
+            while elapsed < max_wait:
+                pod = k8s_manager.get_pod(pod_name)
+                if not pod:
+                    # Pod is completely deleted
+                    logger.info(f"Pod {pod_name} fully terminated after {elapsed} seconds")
+                    break
+                    
+                logger.info(f"Waiting for pod {pod_name} to terminate... (status: {pod.status.phase})")
+                time.sleep(wait_interval)
+                elapsed += wait_interval
+            else:
+                logger.warning(f"Pod {pod_name} still terminating after {max_wait} seconds, proceeding anyway")
+            
+            # Note: SSH proxy removal is already handled in ingress_manager.delete_pod_ingress()
+            # which was called above, so we don't need to call it again here
+            
+            # Keep PVC for data persistence (do NOT delete it)
+            logger.info(f"PVC pvc-{user_id} is preserved for data persistence")
+            
+            # Clear Redis cache
+            redis_client.delete(f"pod:{user_id}")
+            
+            logger.info(f"Successfully stopped pod {pod_name} (PVC preserved)")
+            
+            return {
+                "status": "stopped",
+                "message": "Pod stopped successfully, PVC preserved",
+                "pod_name": pod_name,
+                "pvc_preserved": True
+            }
+            
+    except Exception as e:
+        logger.error(f"Failed to stop pod {pod_name}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.delete("/api/v1/pods/{pod_name}")
 async def delete_pod(
     pod_name: str,
     user_info: dict = Depends(get_current_user)
 ):
     """
-    Delete a VNC Pod
+    Delete a VNC Pod and its PVC (permanent deletion)
     
     - **pod_name**: Name of the pod to delete
     - **Authorization**: Required
+    
+    WARNING: This endpoint permanently deletes the pod AND its PVC, 
+    which will result in data loss. Use /stop endpoint if you want to preserve data.
     """
     user_id = user_info["user_id"]
     
@@ -413,18 +491,24 @@ async def delete_pod(
             # Note: SSH proxy removal is already handled in ingress_manager.delete_pod_ingress()
             # which was called above, so we don't need to call it again here
             
-            # Optionally keep PVC for data persistence
-            # k8s_manager.delete_pvc(f"pvc-{user_id}")
+            # Delete PVC (permanent data deletion)
+            try:
+                k8s_manager.delete_pvc(f"pvc-{user_id}")
+                logger.info(f"Deleted PVC pvc-{user_id}")
+            except Exception as pvc_error:
+                logger.warning(f"Failed to delete PVC pvc-{user_id}: {pvc_error}")
+                # Continue even if PVC deletion fails
             
             # Clear Redis cache
             redis_client.delete(f"pod:{user_id}")
             
-            logger.info(f"Successfully deleted pod {pod_name}")
+            logger.info(f"Successfully deleted pod {pod_name} and PVC")
             
             return {
                 "status": "deleted",
-                "message": "Pod deleted successfully",
-                "pod_name": pod_name
+                "message": "Pod and PVC deleted successfully (data permanently removed)",
+                "pod_name": pod_name,
+                "pvc_deleted": True
             }
             
     except Exception as e:
@@ -614,6 +698,188 @@ async def list_user_pods(user_info: dict = Depends(get_current_user)):
         
     except Exception as e:
         logger.error(f"Failed to list pods: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/v1/pods/{pod_name}/auth/status")
+async def get_pod_auth_status(
+    pod_name: str,
+    user_info: dict = Depends(get_current_user)
+):
+    """
+    Check Happy authentication status in pod
+    
+    - **pod_name**: Name of the pod
+    - **Authorization**: Required
+    """
+    user_id = user_info["user_id"]
+    
+    # Verify pod ownership
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized to access this pod")
+    
+    try:
+        # Check if credentials file exists
+        from kubernetes.stream import stream
+        v1 = k8s_manager.v1
+        
+        # Check if access.key file exists
+        check_creds_cmd = ["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key && echo 'authenticated' || echo 'not_authenticated'"]
+        
+        resp = stream(
+            v1.connect_get_namespaced_pod_exec,
+            pod_name,
+            settings.k8s_namespace_pods,
+            command=check_creds_cmd,
+            stderr=True,
+            stdin=False,
+            stdout=True,
+            tty=False,
+            _preload_content=False
+        )
+        
+        output = ""
+        while resp.is_open():
+            resp.update(timeout=1)
+            if resp.peek_stdout():
+                output += resp.read_stdout()
+        
+        resp.close()
+        output = output.strip()
+        
+        is_authenticated = output == "authenticated"
+        
+        # Check daemon status if authenticated
+        daemon_status = None
+        if is_authenticated:
+            daemon_cmd = ["/bin/sh", "-c", "happy daemon status 2>&1 || echo 'daemon_not_running'"]
+            resp = stream(
+                v1.connect_get_namespaced_pod_exec,
+                pod_name,
+                settings.k8s_namespace_pods,
+                command=daemon_cmd,
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                _preload_content=False
+            )
+            
+            daemon_output = ""
+            while resp.is_open():
+                resp.update(timeout=1)
+                if resp.peek_stdout():
+                    daemon_output += resp.read_stdout()
+            
+            resp.close()
+            daemon_status = "running" if "daemon_not_running" not in daemon_output else "not_running"
+        
+        return {
+            "pod_name": pod_name,
+            "authenticated": is_authenticated,
+            "daemon_status": daemon_status,
+            "message": "Authenticated and daemon running" if (is_authenticated and daemon_status == "running") else "Not authenticated or daemon not running"
+        }
+        
+    except Exception as e:
+        logger.error(f"Failed to check auth status for pod {pod_name}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/v1/pods/{pod_name}/auth/login")
+async def execute_pod_auth_login(
+    pod_name: str,
+    user_info: dict = Depends(get_current_user)
+):
+    """
+    Execute 'happy auth login' command in pod and return the result
+    
+    - **pod_name**: Name of the pod
+    - **Authorization**: Required
+    
+    Note: This command is interactive and may require user input via web browser.
+    The command output will be returned, but interactive prompts may not work via API.
+    """
+    user_id = user_info["user_id"]
+    
+    # Verify pod ownership
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized to access this pod")
+    
+    try:
+        from kubernetes.stream import stream
+        v1 = k8s_manager.v1
+        
+        # Execute happy auth login command
+        # Note: This is interactive, so we capture both stdout and stderr
+        auth_cmd = ["happy", "auth", "login"]
+        
+        resp = stream(
+            v1.connect_get_namespaced_pod_exec,
+            pod_name,
+            settings.k8s_namespace_pods,
+            command=auth_cmd,
+            stderr=True,
+            stdin=False,
+            stdout=True,
+            tty=False,
+            _preload_content=False
+        )
+        
+        output_data = []
+        error_data = []
+        
+        # Set a timeout for the command (happy auth login may take time)
+        import time
+        start_time = time.time()
+        timeout = 60  # 60 seconds timeout
+        
+        while resp.is_open() and (time.time() - start_time) < timeout:
+            resp.update(timeout=1)
+            if resp.peek_stdout():
+                chunk = resp.read_stdout()
+                output_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
+            if resp.peek_stderr():
+                chunk = resp.read_stderr()
+                error_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
+        
+        resp.close()
+        
+        stdout = ''.join(output_data)
+        stderr = ''.join(error_data)
+        
+        # Check if credentials were created
+        check_creds_cmd = ["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key && echo 'success' || echo 'failed'"]
+        resp = stream(
+            v1.connect_get_namespaced_pod_exec,
+            pod_name,
+            settings.k8s_namespace_pods,
+            command=check_creds_cmd,
+            stderr=True,
+            stdin=False,
+            stdout=True,
+            tty=False,
+            _preload_content=False
+        )
+        
+        check_output = ""
+        while resp.is_open():
+            resp.update(timeout=1)
+            if resp.peek_stdout():
+                check_output += resp.read_stdout()
+        
+        resp.close()
+        credentials_created = check_output.strip() == "success"
+        
+        return {
+            "pod_name": pod_name,
+            "command": "happy auth login",
+            "stdout": stdout,
+            "stderr": stderr,
+            "credentials_created": credentials_created,
+            "message": "Authentication successful" if credentials_created else "Authentication may require interactive input. Check stdout for instructions."
+        }
+        
+    except Exception as e:
+        logger.error(f"Failed to execute auth login for pod {pod_name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # Import additional modules

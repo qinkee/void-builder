@@ -32,7 +32,7 @@ class PodFileManager:
     def list_directory(
         self,
         pod_name: str,
-        path: str = "/home/nodeuser/workspace"
+        path: str = "/root/workspace"
     ) -> List[Dict]:
         """
         列出目录内容
@@ -50,14 +50,35 @@ class PodFileManager:
         try:
             # 执行 ls 命令
             command = ['ls', '-la', '--time-style=iso', path]
-            output = self._exec_command(pod_name, command)
+            try:
+                output = self._exec_command(pod_name, command)
+            except Exception as e:
+                error_msg = str(e)
+                # 检查是否是 "No such file or directory" 错误
+                if "No such file or directory" in error_msg or "cannot access" in error_msg:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Directory not found: {path}"
+                    )
+                # 其他错误继续抛出
+                raise
 
             # 解析输出
             files = FileHelper.parse_ls_output(output)
 
             return files
 
+        except HTTPException:
+            # 重新抛出 HTTPException（如 404）
+            raise
         except Exception as e:
+            error_msg = str(e)
+            # 检查是否是 "No such file or directory" 错误
+            if "No such file or directory" in error_msg or "cannot access" in error_msg:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Directory not found: {path}"
+                )
             logger.error(f"Failed to list directory {path} in pod {pod_name}: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to list directory: {str(e)}")
 

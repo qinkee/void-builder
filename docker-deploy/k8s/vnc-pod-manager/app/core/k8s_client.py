@@ -162,7 +162,9 @@ class K8sManager:
                             client.V1EnvVar(name="VNC_PASSWORD", value=vnc_password),  # Use last 12 chars of API token or fallback
                             client.V1EnvVar(name="DISPLAY", value=":1"),
                             client.V1EnvVar(name="VNC_RESOLUTION", value="1920x1080"),
-                            client.V1EnvVar(name="VNC_DEPTH", value="24")
+                            client.V1EnvVar(name="VNC_DEPTH", value="24"),
+                            client.V1EnvVar(name="WORKDIR", value="/root/workspace"),
+                            client.V1EnvVar(name="HAPPY_SERVER_URL", value="http://192.168.10.254:3005")  # 使用内网IP加速响应
                         ] + ([client.V1EnvVar(name="VOID_SK_TOKEN", value=api_token)] if api_token else []) + ([
                             client.V1EnvVar(name="HAPPY_PUBLIC_KEY", value=happy_secret_key),
                             client.V1EnvVar(name="HAPPY_DEFAULT_AUTH_METHOD", value="web")
@@ -180,13 +182,14 @@ class K8sManager:
                         volume_mounts=[
                             client.V1VolumeMount(
                                 name="user-data",
-                                mount_path="/home/void/workspace"
+                                mount_path="/root"
                             ),
                             client.V1VolumeMount(
                                 name="shm",
                                 mount_path="/dev/shm"
                             )
                         ],
+                        working_dir="/root/workspace",
                         security_context=client.V1SecurityContext(
                             capabilities=client.V1Capabilities(
                                 add=["SYS_ADMIN"]
@@ -196,17 +199,21 @@ class K8sManager:
                             allow_privilege_escalation=True
                         ),
                         liveness_probe=client.V1Probe(
-                            tcp_socket=client.V1TCPSocketAction(port=5901),
-                            initial_delay_seconds=30,
-                            period_seconds=10,
-                            timeout_seconds=5,
+                            _exec=client.V1ExecAction(
+                                command=["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key && (PID=$(cat ${HAPPY_HOME_DIR:-$HOME/.happy}/daemon.state.json 2>/dev/null | grep -o '\"pid\": [0-9]*' | grep -o '[0-9]*'); [ -n \"$PID\" ] && test -d /proc/$PID) || test ! -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key"]
+                            ),
+                            initial_delay_seconds=90,
+                            period_seconds=30,
+                            timeout_seconds=3,
                             failure_threshold=3
                         ),
                         readiness_probe=client.V1Probe(
-                            tcp_socket=client.V1TCPSocketAction(port=5901),
-                            initial_delay_seconds=10,
-                            period_seconds=5,
-                            timeout_seconds=3,
+                            _exec=client.V1ExecAction(
+                                command=["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key && (PID=$(cat ${HAPPY_HOME_DIR:-$HOME/.happy}/daemon.state.json 2>/dev/null | grep -o '\"pid\": [0-9]*' | grep -o '[0-9]*'); [ -n \"$PID\" ] && test -d /proc/$PID) || test ! -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key"]
+                            ),
+                            initial_delay_seconds=60,
+                            period_seconds=15,
+                            timeout_seconds=2,
                             failure_threshold=3
                         )
                     )
@@ -228,6 +235,21 @@ class K8sManager:
                 ],
                 restart_policy="Always",
                 dns_policy="ClusterFirst",
+                dns_config=client.V1PodDNSConfig(
+                    nameservers=["10.233.0.3"],  # CoreDNS Service IP
+                    searches=["vnc-pods.svc.cluster.local", "svc.cluster.local", "cluster.local"],
+                    options=[
+                        client.V1PodDNSConfigOption(name="ndots", value="2"),  # 降低ndots，FQDN直接查询
+                        client.V1PodDNSConfigOption(name="timeout", value="3"),  # 降低超时时间，快速失败
+                        client.V1PodDNSConfigOption(name="attempts", value="2"),  # 减少重试次数
+                        client.V1PodDNSConfigOption(name="single-request-reopen"),  # 优化并发查询
+                    ]
+                ),
+                # 添加 hosts 文件映射，避免 DNS 查询
+                host_aliases=[
+                    client.V1HostAlias(ip="192.168.10.254", hostnames=["happy.shadanai.com"]),
+                    client.V1HostAlias(ip="103.143.17.156", hostnames=["api.moonshot.cn"]),
+                ],
                 termination_grace_period_seconds=30
             )
         )
