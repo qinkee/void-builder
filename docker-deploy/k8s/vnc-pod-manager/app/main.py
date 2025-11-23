@@ -110,7 +110,7 @@ app.add_middleware(
         "null"  # Allow null origin for local HTML files
     ],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
     allow_headers=[
         "*",
         "Accept",
@@ -134,7 +134,7 @@ async def cors_handler(request: Request, call_next):
             status_code=200,
             headers={
                 "Access-Control-Allow-Origin": "*",
-                "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS, HEAD",
+                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD",
                 "Access-Control-Allow-Headers": "*",
                 "Access-Control-Max-Age": "86400"
             }
@@ -144,7 +144,7 @@ async def cors_handler(request: Request, call_next):
     
     # Add CORS headers to all responses
     response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS, HEAD"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD"
     response.headers["Access-Control-Allow-Headers"] = "*"
     
     return response
@@ -827,20 +827,36 @@ async def execute_pod_auth_login(
         output_data = []
         error_data = []
         
-        # Set a timeout for the command (happy auth login may take time)
+        # Set a shorter timeout to quickly extract URL and return
+        # We don't need to wait for the entire authentication process
         import time
+        import re
         start_time = time.time()
-        timeout = 60  # 60 seconds timeout
+        timeout = 10  # 10 seconds timeout - enough to get the URL
+        url_pattern = r'http[s]?://[^\s]+/terminal/connect#key=[^\s]+'
+        auth_url = None
         
+        # Read output until we find the URL or timeout
         while resp.is_open() and (time.time() - start_time) < timeout:
-            resp.update(timeout=1)
+            resp.update(timeout=0.5)  # Check more frequently
             if resp.peek_stdout():
                 chunk = resp.read_stdout()
-                output_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
+                chunk_str = chunk if isinstance(chunk, str) else chunk.decode('utf-8')
+                output_data.append(chunk_str)
+                
+                # Check if URL is in this chunk
+                if not auth_url:
+                    url_matches = re.findall(url_pattern, chunk_str)
+                    if url_matches:
+                        auth_url = url_matches[0]
+                        # Once we have the URL, we can return immediately
+                        # But continue reading a bit more to get any error messages
+                        break
             if resp.peek_stderr():
                 chunk = resp.read_stderr()
                 error_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
         
+        # Close the stream (this will terminate the command)
         resp.close()
         
         stdout = ''.join(output_data)
@@ -869,13 +885,28 @@ async def execute_pod_auth_login(
         resp.close()
         credentials_created = check_output.strip() == "success"
         
+        # Extract authentication URL from stdout if not already found
+        if not auth_url:
+            url_matches = re.findall(url_pattern, stdout)
+            if url_matches:
+                auth_url = url_matches[0]
+        
+        # Clean up stdout: remove repeated "Waiting for authentication" messages
+        cleaned_stdout = stdout
+        if auth_url:
+            # Keep only the part before "Waiting for authentication" starts
+            waiting_pattern = r'Waiting for authentication.*'
+            cleaned_stdout = re.sub(waiting_pattern, '', stdout, flags=re.DOTALL).strip()
+        
         return {
             "pod_name": pod_name,
             "command": "happy auth login",
-            "stdout": stdout,
-            "stderr": stderr,
+            "auth_url": auth_url,
             "credentials_created": credentials_created,
-            "message": "Authentication successful" if credentials_created else "Authentication may require interactive input. Check stdout for instructions."
+            "status": "success" if credentials_created else "pending",
+            "message": "Authentication successful" if credentials_created else "Please open the auth_url in your browser to complete authentication",
+            "stdout": cleaned_stdout if not credentials_created else None,
+            "stderr": stderr if stderr else None
         }
         
     except Exception as e:

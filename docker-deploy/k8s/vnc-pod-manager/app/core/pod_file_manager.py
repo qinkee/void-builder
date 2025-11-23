@@ -160,9 +160,21 @@ class PodFileManager:
             else:
                 command = ['rm', file_path]
 
-            self._exec_command(pod_name, command)
-            logger.info(f"Successfully deleted {file_path} in pod {pod_name}")
+            try:
+                self._exec_command(pod_name, command)
+                logger.info(f"Successfully deleted {file_path} in pod {pod_name}")
+            except Exception as e:
+                error_msg = str(e)
+                # 如果文件不存在，视为删除成功（幂等性）
+                if "No such file or directory" in error_msg or "cannot remove" in error_msg:
+                    logger.info(f"File {file_path} does not exist, considering deletion successful (idempotent)")
+                    return
+                # 其他错误继续抛出
+                raise
 
+        except HTTPException:
+            # 重新抛出 HTTPException
+            raise
         except Exception as e:
             logger.error(f"Failed to delete {file_path} in pod {pod_name}: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to delete: {str(e)}")
@@ -181,13 +193,58 @@ class PodFileManager:
         FileSecurityValidator.validate_path(destination)
 
         try:
-            command = ['mv', source, destination]
-            self._exec_command(pod_name, command)
+            # 如果是移动操作（不是重命名），确保目标目录存在
+            source_dir = os.path.dirname(source)
+            dest_dir = os.path.dirname(destination)
+            
+            # 如果目标目录与源目录不同，且目标目录不存在，则创建它
+            if source_dir != dest_dir:
+                # 检查目标目录是否存在，如果不存在则创建
+                check_cmd = ['sh', '-c', f'test -d "{dest_dir}" || mkdir -p "{dest_dir}"']
+                try:
+                    self._exec_command(pod_name, check_cmd)
+                    logger.info(f"Ensured destination directory {dest_dir} exists in pod {pod_name}")
+                except Exception as e:
+                    logger.warning(f"Failed to check/create destination directory {dest_dir}: {e}")
+                    # 继续尝试移动，如果失败会抛出异常
+            
+            # 执行移动操作，使用 -f 强制覆盖（如果目标文件存在）
+            # 使用 sh -c 来确保路径中的特殊字符被正确处理
+            command = ['sh', '-c', f'mv -f "{source}" "{destination}"']
+            logger.info(f"Executing move command: mv -f {source} {destination} in pod {pod_name}")
+            
+            try:
+                output = self._exec_command(pod_name, command)
+                # mv 命令成功时通常没有输出，但如果有输出也记录
+                if output:
+                    logger.info(f"Move command output: {output}")
+            except Exception as e:
+                error_msg = str(e)
+                # 检查是否是文件不存在错误
+                if "No such file or directory" in error_msg or "cannot stat" in error_msg:
+                    raise HTTPException(status_code=404, detail=f"Source file not found: {source}")
+                # 重新抛出异常，让外层处理
+                raise
+            
             logger.info(f"Successfully moved {source} to {destination} in pod {pod_name}")
 
+        except HTTPException:
+            # 重新抛出 HTTPException
+            raise
         except Exception as e:
-            logger.error(f"Failed to move {source} to {destination} in pod {pod_name}: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to move: {str(e)}")
+            error_msg = str(e)
+            logger.error(f"Failed to move {source} to {destination} in pod {pod_name}: {error_msg}")
+            
+            # 检查是否是文件不存在错误
+            if "No such file or directory" in error_msg or "cannot stat" in error_msg:
+                raise HTTPException(status_code=404, detail=f"Source file not found: {source}")
+            
+            # 检查是否是权限错误
+            if "Permission denied" in error_msg:
+                raise HTTPException(status_code=403, detail=f"Permission denied: {error_msg}")
+            
+            # 其他错误返回 500
+            raise HTTPException(status_code=500, detail=f"Failed to move: {error_msg}")
 
     def copy_file(self, pod_name: str, source: str, destination: str):
         """
@@ -381,6 +438,9 @@ class PodFileManager:
             content: 文件内容
         """
         try:
+            file_size_mb = len(content) / (1024 * 1024)
+            logger.info(f"Creating tar archive for {file_size_mb:.2f} MB file: {file_path}")
+            
             # 创建 tar 包
             tar_buffer = io.BytesIO()
             with tarfile.open(fileobj=tar_buffer, mode='w') as tar:
@@ -394,11 +454,15 @@ class PodFileManager:
 
             tar_buffer.seek(0)
             tar_data = tar_buffer.read()
+            tar_size_mb = len(tar_data) / (1024 * 1024)
+            logger.info(f"Tar archive created: {tar_size_mb:.2f} MB")
 
             # 执行 tar 解压命令
             dir_path = os.path.dirname(file_path)
             command = ['tar', 'xf', '-', '-C', dir_path]
 
+            logger.info(f"Starting tar upload to pod {pod_name}, directory: {dir_path}")
+            
             # 使用 stdin 传输 tar 数据
             resp = stream(
                 self.v1.connect_get_namespaced_pod_exec,
@@ -412,10 +476,29 @@ class PodFileManager:
                 _preload_content=False
             )
 
-            # 写入 tar 数据
-            resp.write_stdin(tar_data)
+            # 分块写入 tar 数据（避免一次性写入大文件导致超时）
+            chunk_size = 1024 * 1024  # 1MB chunks
+            total_written = 0
+            tar_data_io = io.BytesIO(tar_data)
+            
+            while True:
+                chunk = tar_data_io.read(chunk_size)
+                if not chunk:
+                    break
+                resp.write_stdin(chunk)
+                total_written += len(chunk)
+                
+                # 每写入 10MB 记录一次进度
+                if total_written % (10 * 1024 * 1024) < chunk_size:
+                    logger.debug(f"Tar upload progress: {total_written / (1024 * 1024):.2f} MB")
+            
+            logger.info(f"Tar data written: {total_written / (1024 * 1024):.2f} MB")
+            
+            # 等待命令完成
             resp.close()
+            
+            logger.info(f"Tar upload completed successfully: {file_path}")
 
         except Exception as e:
-            logger.error(f"Failed to upload file via tar: {e}")
+            logger.error(f"Failed to upload file via tar: {e}", exc_info=True)
             raise

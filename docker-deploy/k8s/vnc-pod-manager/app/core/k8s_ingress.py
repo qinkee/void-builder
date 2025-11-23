@@ -127,7 +127,7 @@ class K8sIngressManager:
                     # CORS settings for web access
                     "nginx.ingress.kubernetes.io/enable-cors": "true",
                     "nginx.ingress.kubernetes.io/cors-allow-origin": "*",
-                    "nginx.ingress.kubernetes.io/cors-allow-methods": "GET, POST, OPTIONS",
+                    "nginx.ingress.kubernetes.io/cors-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
                     "nginx.ingress.kubernetes.io/cors-allow-headers": "DNT,X-CustomHeader,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Authorization",
                     
                     # Rewrite for different services
