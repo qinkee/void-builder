@@ -135,9 +135,6 @@ async def upload_file(
         raise HTTPException(status_code=403, detail="Not authorized")
 
     try:
-        # 读取文件内容
-        content = await file.read()
-
         # 确定最终文件路径
         if dest_path.endswith('/'):
             # 目录路径，使用原始文件名
@@ -146,18 +143,51 @@ async def upload_file(
             # 完整路径
             final_path = dest_path
 
+        # 分块读取文件内容（避免大文件一次性加载到内存导致超时）
+        content_chunks = []
+        total_size = 0
+        chunk_size = 2 * 1024 * 1024  # 2MB chunks
+        
+        logger.info(f"Starting file upload: {file.filename} to {final_path}")
+        
+        # 分块读取文件
+        while True:
+            chunk = await file.read(chunk_size)
+            if not chunk:
+                break
+            content_chunks.append(chunk)
+            total_size += len(chunk)
+            
+            # 每读取 10MB 记录一次进度
+            if total_size % (10 * 1024 * 1024) < chunk_size:
+                logger.debug(f"Upload progress: {total_size / (1024 * 1024):.2f} MB")
+        
+        # 合并所有块
+        content = b''.join(content_chunks)
+        
+        logger.info(f"File read complete: {total_size / (1024 * 1024):.2f} MB")
+
+        # 验证文件大小（在写入前检查，避免无效操作）
+        from app.utils.file_security import FileSecurityValidator
+        FileSecurityValidator.check_file_size(total_size)
+
         # 写入文件
+        logger.info(f"Writing file to pod {pod_name}: {final_path}")
         pod_file_manager.write_file(pod_name, final_path, content)
+        logger.info(f"File upload successful: {final_path}")
 
         return {
             "status": "success",
             "message": "File uploaded successfully",
             "path": final_path,
-            "size": len(content)
+            "size": total_size
         }
+    except HTTPException:
+        # 重新抛出 HTTPException（如文件大小限制）
+        raise
     except Exception as e:
-        logger.error(f"Failed to upload file: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Failed to upload file {file.filename if file else 'unknown'}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to upload file: {str(e)}")
 
 
 @router.post("/{pod_name}/files/mkdir")
