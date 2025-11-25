@@ -808,10 +808,15 @@ async def execute_pod_auth_login(
         from kubernetes.stream import stream
         v1 = k8s_manager.v1
         
-        # Execute happy auth login command
-        # Note: This is interactive, so we capture both stdout and stderr
-        auth_cmd = ["happy", "auth", "login"]
-        
+        import time
+        import re
+
+        # Start happy auth login in background using nohup
+        # This ensures the process continues running to receive authorization
+        timestamp = int(time.time())
+        log_file = f"/tmp/happy-auth-{timestamp}.log"
+        auth_cmd = ["/bin/sh", "-c", f"nohup happy auth login > {log_file} 2>&1 &"]
+
         resp = stream(
             v1.connect_get_namespaced_pod_exec,
             pod_name,
@@ -823,47 +828,48 @@ async def execute_pod_auth_login(
             tty=False,
             _preload_content=False
         )
-        
+
+        # Wait for command to start
+        while resp.is_open():
+            resp.update(timeout=1)
+            if resp.peek_stdout():
+                resp.read_stdout()
+        resp.close()
+
+        # Wait for auth process to generate URL (reduced from 3s to 2s)
+        time.sleep(2)
+
+        # Read log file to extract auth URL
+        read_log_cmd = ["/bin/sh", "-c", f"cat {log_file}"]
+        resp = stream(
+            v1.connect_get_namespaced_pod_exec,
+            pod_name,
+            settings.k8s_namespace_pods,
+            command=read_log_cmd,
+            stderr=True,
+            stdin=False,
+            stdout=True,
+            tty=False,
+            _preload_content=False
+        )
+
         output_data = []
-        error_data = []
-        
-        # Set a shorter timeout to quickly extract URL and return
-        # We don't need to wait for the entire authentication process
-        import time
-        import re
-        start_time = time.time()
-        timeout = 10  # 10 seconds timeout - enough to get the URL
-        url_pattern = r'http[s]?://[^\s]+/terminal/connect#key=[^\s]+'
-        auth_url = None
-        
-        # Read output until we find the URL or timeout
-        while resp.is_open() and (time.time() - start_time) < timeout:
-            resp.update(timeout=0.5)  # Check more frequently
+        while resp.is_open():
+            resp.update(timeout=1)
             if resp.peek_stdout():
                 chunk = resp.read_stdout()
-                chunk_str = chunk if isinstance(chunk, str) else chunk.decode('utf-8')
-                output_data.append(chunk_str)
-                
-                # Check if URL is in this chunk
-                if not auth_url:
-                    url_matches = re.findall(url_pattern, chunk_str)
-                    if url_matches:
-                        auth_url = url_matches[0]
-                        # Once we have the URL, we can return immediately
-                        # But continue reading a bit more to get any error messages
-                        break
-            if resp.peek_stderr():
-                chunk = resp.read_stderr()
-                error_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
-        
-        # Close the stream (this will terminate the command)
+                output_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
+
         resp.close()
-        
         stdout = ''.join(output_data)
-        stderr = ''.join(error_data)
-        
-        # Check if credentials were created
-        check_creds_cmd = ["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key && echo 'success' || echo 'failed'"]
+
+        # Extract auth URL
+        url_pattern = r'http[s]?://[^\s]+/terminal/connect#key=[^\s]+'
+        url_matches = re.findall(url_pattern, stdout)
+        auth_url = url_matches[0] if url_matches else None
+
+        # Check if credentials already exist
+        check_creds_cmd = ["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key -o -f ${HAPPY_HOME_DIR:-$HOME/.happy}/credentials && echo 'success' || echo 'failed'"]
         resp = stream(
             v1.connect_get_namespaced_pod_exec,
             pod_name,
@@ -875,38 +881,28 @@ async def execute_pod_auth_login(
             tty=False,
             _preload_content=False
         )
-        
+
         check_output = ""
         while resp.is_open():
             resp.update(timeout=1)
             if resp.peek_stdout():
                 check_output += resp.read_stdout()
-        
+
         resp.close()
         credentials_created = check_output.strip() == "success"
-        
-        # Extract authentication URL from stdout if not already found
-        if not auth_url:
-            url_matches = re.findall(url_pattern, stdout)
-            if url_matches:
-                auth_url = url_matches[0]
-        
-        # Clean up stdout: remove repeated "Waiting for authentication" messages
-        cleaned_stdout = stdout
-        if auth_url:
-            # Keep only the part before "Waiting for authentication" starts
-            waiting_pattern = r'Waiting for authentication.*'
-            cleaned_stdout = re.sub(waiting_pattern, '', stdout, flags=re.DOTALL).strip()
-        
+
+        # Clean output: remove ANSI escape codes
+        cleaned_stdout = re.sub(r'\x1b\[[0-9;]*[mGKHJ]', '', stdout)
+        cleaned_stdout = re.sub(r'\r\n|\r', '\n', cleaned_stdout).strip()
+
         return {
             "pod_name": pod_name,
             "command": "happy auth login",
             "auth_url": auth_url,
             "credentials_created": credentials_created,
             "status": "success" if credentials_created else "pending",
-            "message": "Authentication successful" if credentials_created else "Please open the auth_url in your browser to complete authentication",
-            "stdout": cleaned_stdout if not credentials_created else None,
-            "stderr": stderr if stderr else None
+            "message": "Authentication in progress. Process running in background." if not credentials_created else "Authentication successful",
+            "stdout": cleaned_stdout[:500] if cleaned_stdout else None  # Limit output size
         }
         
     except Exception as e:
