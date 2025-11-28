@@ -10,6 +10,12 @@ mkdir -p "$HOME/workspace"
 
 mkdir -p "$HAPPY_HOME/logs"
 
+# Setup chat archive symlinks (requires IM_API_URL environment variable)
+if [ -n "$IM_API_URL" ]; then
+    echo "Setting up chat archive symlinks..."
+    /usr/local/bin/setup-chat-symlinks.sh || echo "⚠️  Failed to setup chat symlinks (non-fatal)"
+fi
+
 # Initialize credentials from environment if provided
 if [ -n "$HAPPY_AUTH_TOKEN" ] && [ -n "$HAPPY_AUTH_PUBLIC_KEY" ] && [ -n "$HAPPY_AUTH_MACHINE_KEY" ]; then
     echo "Initializing Happy credentials from environment variables..."

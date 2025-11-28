@@ -44,6 +44,7 @@ htmlcov/
 
 # Documentation
 *.md
+!CLAUDE.md
 docs/
 
 # Kubernetes

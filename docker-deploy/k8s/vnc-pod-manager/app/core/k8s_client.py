@@ -1,10 +1,12 @@
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
+from kubernetes.stream import stream
 from typing import Optional, Dict, List, Any
 import logging
 import random
 import hashlib
 import base64
+import time
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -69,13 +71,13 @@ class K8sManager:
     def _convert_business_key_to_happy_secret(self, business_key: str) -> str:
         """
         Convert business system key to Happy CLI secret key format
-        
+
         Uses SHA256 hash to convert the business key to a 32-byte secret key,
         then base64 encodes it for use as HAPPY_PUBLIC_KEY environment variable.
-        
+
         Args:
             business_key: The business system key (e.g., sk-...)
-            
+
         Returns:
             Base64-encoded 32-byte secret key
         """
@@ -85,11 +87,66 @@ class K8sManager:
         secret_key_base64 = base64.b64encode(hash_bytes).decode('utf-8')
         logger.info(f"Converted business key to Happy secret key (first 20 chars): {secret_key_base64[:20]}...")
         return secret_key_base64
+
+    def ensure_claude_config_configmap(self, namespace: str) -> str:
+        """
+        Ensure CLAUDE.md ConfigMap exists in the namespace
+
+        Args:
+            namespace: Kubernetes namespace
+
+        Returns:
+            ConfigMap name
+        """
+        configmap_name = "claude-config"
+
+        # CLAUDE.md content
+        claude_md_content = """# 角色定位
+我是傻蛋AI，是你的AI助手。
+
+# 通用要求
+全部使用简体中文回复;根据任务类型适时修改会话标题；KISS原则，始终第一性原理分析和解决问题，永远根据用户意图并围绕最终目标完成任务；
+"""
+
+        try:
+            # Try to read existing ConfigMap
+            self.v1.read_namespaced_config_map(
+                name=configmap_name,
+                namespace=namespace
+            )
+            logger.info(f"ConfigMap {configmap_name} already exists in namespace {namespace}")
+        except ApiException as e:
+            if e.status == 404:
+                # Create ConfigMap
+                configmap = client.V1ConfigMap(
+                    metadata=client.V1ObjectMeta(
+                        name=configmap_name,
+                        namespace=namespace
+                    ),
+                    data={
+                        "CLAUDE.md": claude_md_content
+                    }
+                )
+                self.v1.create_namespaced_config_map(
+                    namespace=namespace,
+                    body=configmap
+                )
+                logger.info(f"Created ConfigMap {configmap_name} in namespace {namespace}")
+            else:
+                raise
+
+        return configmap_name
     
     def create_vnc_pod(self, user_id: str, token: str, api_token: str = None, resource_quota: Optional[Dict] = None) -> client.V1Pod:
         """Create a VNC Pod for a user"""
         pod_name = f"vnc-{user_id}"
         namespace = settings.k8s_namespace_pods
+
+        # Ensure namespace exists
+        self.create_namespace_if_not_exists(namespace)
+
+        # Ensure CLAUDE.md ConfigMap exists
+        configmap_name = self.ensure_claude_config_configmap(namespace)
         
         # Use provided token as VNC/SSH password
         # The token should already be calculated from API token's last 12 chars in main.py
@@ -119,10 +176,7 @@ class K8sManager:
             except Exception as e:
                 logger.warning(f"Failed to convert API token to Happy secret key: {e}")
                 happy_secret_key = None
-        
-        # Ensure namespace exists
-        self.create_namespace_if_not_exists(namespace)
-        
+
         # Use provided quota or defaults
         if not resource_quota:
             resource_quota = {}
@@ -187,6 +241,17 @@ class K8sManager:
                             client.V1VolumeMount(
                                 name="shm",
                                 mount_path="/dev/shm"
+                            ),
+                            client.V1VolumeMount(
+                                name="claude-config",
+                                mount_path="/root/.claude/CLAUDE.md",
+                                sub_path="CLAUDE.md"
+                            ),
+                            # 新增：archive目录挂载（只读）到.archive，然后通过符号链接到/root/im实现隔离
+                            client.V1VolumeMount(
+                                name="archive-data",
+                                mount_path="/root/.archive",
+                                read_only=True
                             )
                         ],
                         working_dir="/root/workspace",
@@ -231,6 +296,21 @@ class K8sManager:
                             medium="Memory",
                             size_limit="2Gi"
                         )
+                    ),
+                    client.V1Volume(
+                        name="claude-config",
+                        config_map=client.V1ConfigMapVolumeSource(
+                            name=configmap_name
+                        )
+                    ),
+                    # 新增：archive数据卷（NFS，用于聊天记录归档）
+                    client.V1Volume(
+                        name="archive-data",
+                        nfs=client.V1NFSVolumeSource(
+                            server=settings.nfs_server,
+                            path=settings.nfs_archive_path,
+                            read_only=True  # 只读挂载，确保安全
+                        )
                     )
                 ],
                 restart_policy="Always",
@@ -260,6 +340,15 @@ class K8sManager:
                 body=pod
             )
             logger.info(f"Created pod {pod_name} in namespace {namespace}")
+
+            # Pod创建成功后，等待Pod进入Running状态并创建符号链接
+            try:
+                self._wait_pod_running(pod_name, namespace, timeout=90)
+                self._setup_chat_symlinks(user_id, pod_name, namespace)
+            except Exception as e:
+                logger.warning(f"Failed to setup chat symlinks for pod {pod_name}: {e}")
+                # 符号链接创建失败不影响Pod创建，仅记录警告
+
             return response
         except ApiException as e:
             if e.status == 409:
@@ -538,3 +627,134 @@ class K8sManager:
         
         # Recreate the pod (no API token on restart)
         return self.create_vnc_pod(user_id, token, api_token=None)
+
+    def _wait_pod_running(self, pod_name: str, namespace: str, timeout: int = 90):
+        """
+        等待Pod进入Running状态
+
+        Args:
+            pod_name: Pod名称
+            namespace: 命名空间
+            timeout: 超时时间（秒）
+
+        Raises:
+            Exception: 超时或Pod启动失败
+        """
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            try:
+                pod = self.get_pod(pod_name, namespace)
+                if not pod:
+                    logger.warning(f"Pod {pod_name} not found, waiting...")
+                    time.sleep(2)
+                    continue
+
+                phase = pod.status.phase
+                if phase == "Running":
+                    # 确保容器也在运行
+                    if pod.status.container_statuses:
+                        all_ready = all(cs.ready for cs in pod.status.container_statuses)
+                        if all_ready:
+                            logger.info(f"Pod {pod_name} is running and ready")
+                            return
+                    logger.debug(f"Pod {pod_name} is running but containers not ready yet")
+                elif phase in ["Failed", "Unknown"]:
+                    raise Exception(f"Pod {pod_name} entered {phase} state")
+
+                time.sleep(2)
+            except Exception as e:
+                logger.warning(f"Error checking pod status: {e}")
+                time.sleep(2)
+
+        raise Exception(f"Timeout waiting for pod {pod_name} to be running")
+
+    def _setup_chat_symlinks(self, user_id: str, pod_name: str, namespace: str):
+        """
+        在Pod内创建聊天归档符号链接
+
+        Args:
+            user_id: 用户ID
+            pod_name: Pod名称
+            namespace: 命名空间
+        """
+        logger.info(f"Setting up chat symlinks for user {user_id} in pod {pod_name}")
+
+        # 构建符号链接创建脚本
+        script = f"""#!/bin/bash
+set -e
+
+# 创建/root/im目录
+mkdir -p /root/im
+
+# 清理可能存在的旧符号链接
+find /root/im -maxdepth 1 -type l \\( -name "private-*" -o -name "group-*" \\) -delete 2>/dev/null || true
+
+echo "Fetching private chats for user {user_id}..."
+# 查询用户的私聊会话列表
+PRIVATE_CHATS=$(curl -s --max-time 5 "{settings.im_api_url}/user/{user_id}/private-chats" | jq -r '.data[]?.chatId // empty' 2>/dev/null || echo "")
+
+# 创建私聊符号链接
+if [ -n "$PRIVATE_CHATS" ]; then
+    for chat_id in $PRIVATE_CHATS; do
+        if [ -d "/root/.archive/private-$chat_id" ]; then
+            ln -sf "/root/.archive/private-$chat_id" "/root/im/private-$chat_id"
+            echo "Created symlink: private-$chat_id"
+        else
+            echo "Archive directory not found: private-$chat_id"
+        fi
+    done
+else
+    echo "No private chats found for user {user_id}"
+fi
+
+echo "Fetching groups for user {user_id}..."
+# 查询用户的群组列表
+GROUP_IDS=$(curl -s --max-time 5 "{settings.im_api_url}/group/list" | jq -r '.data[]?.id // empty' 2>/dev/null || echo "")
+
+# 创建群组符号链接
+if [ -n "$GROUP_IDS" ]; then
+    for group_id in $GROUP_IDS; do
+        if [ -d "/root/.archive/group-$group_id" ]; then
+            ln -sf "/root/.archive/group-$group_id" "/root/im/group-$group_id"
+            echo "Created symlink: group-$group_id"
+        else
+            echo "Archive directory not found: group-$group_id"
+        fi
+    done
+else
+    echo "No groups found for user {user_id}"
+fi
+
+echo "Symlinks setup completed"
+"""
+
+        try:
+            # 在Pod内执行脚本
+            exec_command = ['/bin/sh', '-c', script]
+            resp = stream(
+                self.v1.connect_get_namespaced_pod_exec,
+                pod_name,
+                namespace,
+                command=exec_command,
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                _preload_content=False
+            )
+
+            # 读取输出
+            output_lines = []
+            while resp.is_open():
+                resp.update(timeout=1)
+                if resp.peek_stdout():
+                    output_lines.append(resp.read_stdout())
+                if resp.peek_stderr():
+                    logger.warning(f"Symlink setup stderr: {resp.read_stderr()}")
+
+            output = ''.join(output_lines)
+            logger.info(f"Symlink setup output for user {user_id}:\n{output}")
+
+        except Exception as e:
+            logger.error(f"Failed to setup symlinks for pod {pod_name}: {e}")
+            raise

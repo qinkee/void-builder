@@ -14,12 +14,14 @@ RUN echo "deb [trusted=yes] http://mirrors.aliyun.com/debian/ bullseye main cont
     echo "deb [trusted=yes] http://mirrors.aliyun.com/debian/ bullseye-updates main contrib non-free" >> /etc/apt/sources.list && \
     echo "deb [trusted=yes] http://mirrors.aliyun.com/debian-security bullseye-security main contrib non-free" >> /etc/apt/sources.list
 
-# Install Python 3 and pip
+# Install Python 3, pip, curl, jq and other utilities
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
     python3-venv \
+    curl \
+    jq \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -41,7 +43,14 @@ RUN npm install -g @anthropic-ai/claude-code@2.0.49 && \
 COPY init-happy.sh /usr/local/bin/init-happy.sh
 COPY list-sessions.sh /usr/local/bin/list-sessions.sh
 COPY auto-resume.sh /usr/local/bin/auto-resume.sh
-RUN chmod +x /usr/local/bin/init-happy.sh /usr/local/bin/list-sessions.sh /usr/local/bin/auto-resume.sh
+COPY setup-chat-symlinks.sh /usr/local/bin/setup-chat-symlinks.sh
+COPY read-chat.sh /usr/local/bin/read-chat.sh
+COPY read-xlmeta.py /usr/local/bin/read-xlmeta.py
+RUN chmod +x /usr/local/bin/init-happy.sh /usr/local/bin/list-sessions.sh /usr/local/bin/auto-resume.sh /usr/local/bin/setup-chat-symlinks.sh /usr/local/bin/read-chat.sh /usr/local/bin/read-xlmeta.py
+
+# Copy CLAUDE.md to /root/.claude directory
+RUN mkdir -p /root/.claude
+COPY CLAUDE.md /root/.claude/CLAUDE.md
 
 # Verify installations
 RUN python3 --version && \
@@ -55,6 +64,7 @@ ENV ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking
 ENV HAPPY_SERVER_URL=http://192.168.10.254:3005
 ENV HAPPY_WEBAPP_URL=http://192.168.10.254:3005
 ENV HAPPY_DEFAULT_AUTH_METHOD=web
+ENV IM_API_URL=http://192.168.10.14:8888
 
 # Happy auth credentials (override via environment or mount volume)
 ENV HAPPY_HOME_DIR=/root/.happy

@@ -73,7 +73,14 @@ class Settings(BaseSettings):
     # Monitoring
     enable_metrics: bool = True
     metrics_port: int = 9090
-    
+
+    # NFS配置（聊天记录归档）
+    nfs_server: str = "192.168.10.183"  # 实际NFS服务器地址
+    nfs_archive_path: str = "/home/nfs_share/minio-data/box-im/im"  # 归档目录路径（MinIO的im目录）
+
+    # IM API配置（用于查询私聊会话和群组）
+    im_api_url: str = "http://192.168.10.14:8888"  # IM平台API地址
+
     class Config:
         env_file = ".env"
         case_sensitive = False

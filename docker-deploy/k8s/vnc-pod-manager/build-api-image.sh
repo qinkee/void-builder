@@ -8,7 +8,7 @@ set -e
 DOCKER_REGISTRY="192.168.10.252:31832"
 IMAGE_NAME="vnc/manager-api"
 IMAGE_TAG="latest"
-DOCKERFILE_PATH="docker/Dockerfile"
+DOCKERFILE_PATH="docker/Dockerfile.api"
 
 # Nexus registry configuration
 NEXUS_USER="admin"

@@ -375,3 +375,11 @@ MIT License
 - Token认证机制
 - Redis分布式锁
 - 监控指标接口
+
+
+
+showmount -e 192.168.10.183
+
+mount -t nfs 192.168.10.183:/home/nfs_share /data/minio-nfs
+
+
