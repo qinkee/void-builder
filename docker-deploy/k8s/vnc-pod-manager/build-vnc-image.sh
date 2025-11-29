@@ -82,38 +82,64 @@ fi
 # Prepare build context with happy-cli source
 HAPPY_CLI_PATH=""
 if [ -d "${DOCKER_CONTEXT}/happy-cli" ]; then
-    print_info "Found happy-cli in build context, will use local source"
-    HAPPY_CLI_PATH="${DOCKER_CONTEXT}/happy-cli"
-elif [ -d "../../happy-cli" ]; then
-    # Try relative path from vnc-pod-manager to happy-cli
-    HAPPY_CLI_ABS=$(cd ../../happy-cli && pwd)
-    print_info "Found happy-cli at ${HAPPY_CLI_ABS}, copying to build context..."
-    cp -r "${HAPPY_CLI_ABS}" "${DOCKER_CONTEXT}/happy-cli"
-    HAPPY_CLI_PATH="${DOCKER_CONTEXT}/happy-cli"
-elif [ -d "/Users/david/ThinkgsProjects/shadan/happy-cli" ]; then
-    # Try absolute path
-    print_info "Found happy-cli at /Users/david/ThinkgsProjects/shadan/happy-cli, copying to build context..."
-    cp -r "/Users/david/ThinkgsProjects/shadan/happy-cli" "${DOCKER_CONTEXT}/happy-cli"
+    print_info "Found happy-cli in build context"
     HAPPY_CLI_PATH="${DOCKER_CONTEXT}/happy-cli"
 else
-    print_warn "No local happy-cli source found, will install from npm"
+    print_error "happy-cli directory not found in ${DOCKER_CONTEXT}"
+    exit 1
 fi
 
-# Build the image
+# Build and pack happy-cli
+print_info "Building happy-cli from source..."
+cd "${HAPPY_CLI_PATH}"
+
+# Clean dist directory
+print_info "Cleaning previous build artifacts..."
+rm -rf dist
+rm -f happy-coder*.tgz
+
+# Build the package
+print_info "Running yarn build..."
+yarn build
+if [ $? -ne 0 ]; then
+    print_error "Failed to build happy-cli"
+    exit 1
+fi
+
+# Pack the package
+print_info "Running yarn pack..."
+yarn pack
+if [ $? -ne 0 ]; then
+    print_error "Failed to pack happy-cli"
+    exit 1
+fi
+
+# Find the generated tarball (yarn pack creates happy-coder-v{version}.tgz)
+TARBALL=$(ls happy-coder-v*.tgz 2>/dev/null | head -1)
+if [ -z "${TARBALL}" ]; then
+    print_error "Could not find generated tarball"
+    exit 1
+fi
+
+# Copy tarball to a fixed name for Docker build
+print_info "Using tarball: ${TARBALL}"
+cp "${TARBALL}" happy-coder-latest.tgz
+
+# Get version from package.json for logging
+HAPPY_VERSION=$(node -p "require('./package.json').version")
+print_info "Happy CLI version: ${HAPPY_VERSION}"
+
+# Return to docker context directory
+cd "${DOCKER_CONTEXT}"
+
+# Build the image with --no-cache to ensure fresh build
+print_info "Building Node Development image for linux/amd64 with --no-cache..."
 BUILD_SUCCESS=0
-docker build ${BUILD_PLATFORM} ${NO_CACHE} \
+docker build ${BUILD_PLATFORM} --no-cache \
     -t ${DOCKER_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG} \
     -f ${DOCKERFILE_PATH} \
     ${DOCKER_CONTEXT}
 BUILD_SUCCESS=$?
-
-# Clean up copied happy-cli if we created it
-if [ -n "${HAPPY_CLI_PATH}" ] && [ "${HAPPY_CLI_PATH}" != "${DOCKER_CONTEXT}/happy-cli" ]; then
-    if [ -d "${DOCKER_CONTEXT}/happy-cli" ]; then
-        print_info "Cleaning up copied happy-cli from build context..."
-        rm -rf "${DOCKER_CONTEXT}/happy-cli"
-    fi
-fi
 
 if [ ${BUILD_SUCCESS} -eq 0 ]; then
     print_info "Successfully built Node image"
