@@ -16,7 +16,7 @@ from app.core.token_manager import TokenManager
 from app.core.pod_file_manager import PodFileManager
 from app.core.office_manager import OnlyOfficeManager
 from app.utils.office_token import OfficeTokenManager
-from app.api.v1 import pods, health, monitor, files, office
+from app.api.v1 import pods, health, monitor, files, office, chats
 
 # Configure logging
 logging.basicConfig(
@@ -927,6 +927,7 @@ async def get_metrics():
 # Register new routers
 app.include_router(files.router, prefix="/api/v1")
 app.include_router(office.router, prefix="/api/v1")
+app.include_router(chats.router, prefix="/api/v1/chats", tags=["聊天符号链接"])
 
 if __name__ == "__main__":
     uvicorn.run(

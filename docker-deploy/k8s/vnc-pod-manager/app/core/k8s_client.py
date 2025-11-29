@@ -330,6 +330,8 @@ class K8sManager:
                     client.V1HostAlias(ip="192.168.10.254", hostnames=["happy.shadanai.com"]),
                     client.V1HostAlias(ip="103.143.17.156", hostnames=["api.moonshot.cn"]),
                 ],
+                # 限制只调度到worker节点
+                node_selector={"node-role.kubernetes.io/worker": "true"},
                 termination_grace_period_seconds=30
             )
         )

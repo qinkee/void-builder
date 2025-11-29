@@ -64,7 +64,7 @@ ENV ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking
 ENV HAPPY_SERVER_URL=http://192.168.10.254:3005
 ENV HAPPY_WEBAPP_URL=http://192.168.10.254:3005
 ENV HAPPY_DEFAULT_AUTH_METHOD=web
-ENV IM_API_URL=http://192.168.10.14:8888
+ENV IM_API_URL=http://192.168.10.254:8888
 
 # Happy auth credentials (override via environment or mount volume)
 ENV HAPPY_HOME_DIR=/root/.happy

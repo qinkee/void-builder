@@ -4,6 +4,14 @@ from fastapi import Header, HTTPException
 from typing import Optional
 
 # 延迟导入避免循环依赖
+def get_k8s_client():
+    """Get the global K8sManager instance"""
+    from app.main import k8s_manager
+    if k8s_manager is None:
+        raise HTTPException(status_code=500, detail="K8sManager not initialized")
+    return k8s_manager
+
+
 def get_pod_file_manager():
     """Get the global PodFileManager instance"""
     from app.main import pod_file_manager
