@@ -56,12 +56,12 @@ class Settings(BaseSettings):
     # API Base URL (for OnlyOffice callbacks)
     api_base_url: str = "http://localhost:8000"
     
-    # Resource Limits
-    default_cpu_request: str = "500m"
-    default_cpu_limit: str = "2"
-    default_memory_request: str = "1Gi"
-    default_memory_limit: str = "4Gi"
-    default_storage_size: str = "10Gi"
+    # Resource Limits - 优化后的默认值，平衡性能和资源占用
+    default_cpu_request: str = "200m"      # 从500m降低，减少调度压力
+    default_cpu_limit: str = "1500m"       # 从2 cores降低，避免过度分配
+    default_memory_request: str = "512Mi"  # 从1Gi降低，提高节点利用率
+    default_memory_limit: str = "2Gi"      # 从4Gi降低，减少内存压力
+    default_storage_size: str = "10Gi"     # 保持不变
     
     # Network Settings
     vnc_port_range_start: int = 30000

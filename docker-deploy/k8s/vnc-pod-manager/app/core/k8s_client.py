@@ -263,23 +263,25 @@ class K8sManager:
                             run_as_group=0,
                             allow_privilege_escalation=True
                         ),
+                        # 存活探针：检查happy daemon进程是否运行
                         liveness_probe=client.V1Probe(
                             _exec=client.V1ExecAction(
-                                command=["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key && (PID=$(cat ${HAPPY_HOME_DIR:-$HOME/.happy}/daemon.state.json 2>/dev/null | grep -o '\"pid\": [0-9]*' | grep -o '[0-9]*'); [ -n \"$PID\" ] && test -d /proc/$PID) || test ! -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key"]
+                                command=["/bin/sh", "-c", "pgrep -f 'happy.*daemon' > /dev/null"]
                             ),
                             initial_delay_seconds=90,
                             period_seconds=30,
-                            timeout_seconds=3,
+                            timeout_seconds=5,
                             failure_threshold=3
                         ),
+                        # 就绪探针：极速检查（MVP）⚡
                         readiness_probe=client.V1Probe(
                             _exec=client.V1ExecAction(
-                                command=["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key && (PID=$(cat ${HAPPY_HOME_DIR:-$HOME/.happy}/daemon.state.json 2>/dev/null | grep -o '\"pid\": [0-9]*' | grep -o '[0-9]*'); [ -n \"$PID\" ] && test -d /proc/$PID) || test ! -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key"]
+                                command=["/bin/sh", "-c", "pgrep -f 'happy.*daemon' > /dev/null"]
                             ),
-                            initial_delay_seconds=60,
-                            period_seconds=15,
+                            initial_delay_seconds=5,   # 5秒极速启动！⚡
+                            period_seconds=2,          # 2秒快速检查
                             timeout_seconds=2,
-                            failure_threshold=3
+                            failure_threshold=5        # 允许5次失败=10秒额外等待
                         )
                     )
                 ],
@@ -294,7 +296,7 @@ class K8sManager:
                         name="shm",
                         empty_dir=client.V1EmptyDirVolumeSource(
                             medium="Memory",
-                            size_limit="2Gi"
+                            size_limit="512Mi"  # 从2Gi降低到512Mi，减少内存压力
                         )
                     ),
                     client.V1Volume(
@@ -317,11 +319,11 @@ class K8sManager:
                 dns_policy="ClusterFirst",
                 dns_config=client.V1PodDNSConfig(
                     nameservers=["10.233.0.3"],  # CoreDNS Service IP
-                    searches=["vnc-pods.svc.cluster.local", "svc.cluster.local", "cluster.local"],
+                    searches=["vnc-pods.svc.cluster.local", "svc.cluster.local"],  # 减少搜索域，加快DNS解析
                     options=[
-                        client.V1PodDNSConfigOption(name="ndots", value="2"),  # 降低ndots，FQDN直接查询
-                        client.V1PodDNSConfigOption(name="timeout", value="3"),  # 降低超时时间，快速失败
-                        client.V1PodDNSConfigOption(name="attempts", value="2"),  # 减少重试次数
+                        client.V1PodDNSConfigOption(name="ndots", value="1"),  # 从2降低到1，FQDN直接查询
+                        client.V1PodDNSConfigOption(name="timeout", value="2"),  # 从3降低到2，更快失败
+                        client.V1PodDNSConfigOption(name="attempts", value="1"),  # 从2降低到1，减少重试
                         client.V1PodDNSConfigOption(name="single-request-reopen"),  # 优化并发查询
                     ]
                 ),

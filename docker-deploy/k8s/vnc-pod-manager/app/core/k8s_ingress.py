@@ -19,16 +19,27 @@ class K8sIngressManager:
     def create_pod_service(self, user_id: str) -> client.V1Service:
         """
         Create a ClusterIP Service for the VNC Pod (for Ingress backend)
-        
+
+        This service will be automatically deleted when the Pod is deleted
+        via OwnerReference cascade deletion.
+
         Args:
             user_id: User identifier
-        
+
         Returns:
             Created Service object
         """
         service_name = f"vnc-service-{user_id}"
+        pod_name = f"vnc-{user_id}"
         namespace = settings.k8s_namespace_pods
-        
+
+        # Get the Pod to set as owner for cascade deletion
+        try:
+            pod = self.v1.read_namespaced_pod(pod_name, namespace)
+        except ApiException as e:
+            logger.error(f"Pod {pod_name} not found, cannot create service with owner reference: {e}")
+            raise ValueError(f"Pod {pod_name} must exist before creating service")
+
         service = client.V1Service(
             metadata=client.V1ObjectMeta(
                 name=service_name,
@@ -37,7 +48,18 @@ class K8sIngressManager:
                     "app": "vnc",
                     "user": user_id,
                     "managed-by": "vnc-manager"
-                }
+                },
+                # Set Pod as owner - Service will be deleted when Pod is deleted
+                owner_references=[
+                    client.V1OwnerReference(
+                        api_version="v1",
+                        kind="Pod",
+                        name=pod_name,
+                        uid=pod.metadata.uid,
+                        controller=True,
+                        block_owner_deletion=True
+                    )
+                ]
             ),
             spec=client.V1ServiceSpec(
                 type="ClusterIP",  # Use ClusterIP for Ingress
@@ -73,7 +95,7 @@ class K8sIngressManager:
                 namespace=namespace,
                 body=service
             )
-            logger.info(f"Created ClusterIP service {service_name}")
+            logger.info(f"Created ClusterIP service {service_name} with owner reference to pod {pod_name}")
             return response
         except ApiException as e:
             if e.status == 409:
@@ -85,18 +107,29 @@ class K8sIngressManager:
     def create_pod_ingress(self, user_id: str, domain: str = "vnc.service.thinkgs.cn") -> client.V1Ingress:
         """
         Create an Ingress for VNC/noVNC access
-        
+
+        This Ingress will be automatically deleted when the Pod is deleted
+        via OwnerReference cascade deletion.
+
         Args:
             user_id: User identifier
             domain: Base domain for the ingress
-        
+
         Returns:
             Created Ingress object
         """
         ingress_name = f"vnc-ingress-{user_id}"
+        pod_name = f"vnc-{user_id}"
         namespace = settings.k8s_namespace_pods
         service_name = f"vnc-service-{user_id}"
-        
+
+        # Get the Pod to set as owner for cascade deletion
+        try:
+            pod = self.v1.read_namespaced_pod(pod_name, namespace)
+        except ApiException as e:
+            logger.error(f"Pod {pod_name} not found, cannot create ingress with owner reference: {e}")
+            raise ValueError(f"Pod {pod_name} must exist before creating ingress")
+
         # Create Ingress with WebSocket support
         ingress = client.V1Ingress(
             metadata=client.V1ObjectMeta(
@@ -107,6 +140,17 @@ class K8sIngressManager:
                     "user": user_id,
                     "managed-by": "vnc-manager"
                 },
+                # Set Pod as owner - Ingress will be deleted when Pod is deleted
+                owner_references=[
+                    client.V1OwnerReference(
+                        api_version="v1",
+                        kind="Pod",
+                        name=pod_name,
+                        uid=pod.metadata.uid,
+                        controller=True,
+                        block_owner_deletion=True
+                    )
+                ],
                 annotations={
                     # Nginx Ingress annotations
                     "nginx.ingress.kubernetes.io/proxy-body-size": "0",
@@ -211,7 +255,7 @@ class K8sIngressManager:
                 namespace=namespace,
                 body=ingress
             )
-            logger.info(f"Created Ingress {ingress_name} for user {user_id}")
+            logger.info(f"Created Ingress {ingress_name} for user {user_id} with owner reference to pod {pod_name}")
             return response
         except ApiException as e:
             if e.status == 409:

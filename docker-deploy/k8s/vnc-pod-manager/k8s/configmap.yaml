@@ -22,7 +22,7 @@ data:
   K8S_VNC_IMAGE: "vnc/happy-claude:latest"
   
   # Redis settings
-  REDIS_HOST: "10.233.227.178"  # 使用ClusterIP避免DNS解析问题
+  REDIS_HOST: "redis-service"  # 同命名空间内使用短名称
   REDIS_PORT: "6379"
   REDIS_DB: "0"
   REDIS_LOCK_TIMEOUT: "10"
@@ -33,11 +33,11 @@ data:
   MYSQL_DATABASE: "im_platform"
   MYSQL_USER: "root"
   
-  # Resource defaults
-  DEFAULT_CPU_REQUEST: "500m"
-  DEFAULT_CPU_LIMIT: "2"
-  DEFAULT_MEMORY_REQUEST: "1Gi"
-  DEFAULT_MEMORY_LIMIT: "4Gi"
+  # Resource defaults - 优化后的默认值
+  DEFAULT_CPU_REQUEST: "200m"      # 从500m降低
+  DEFAULT_CPU_LIMIT: "1500m"       # 从2 cores降低
+  DEFAULT_MEMORY_REQUEST: "512Mi"  # 从1Gi降低
+  DEFAULT_MEMORY_LIMIT: "2Gi"      # 从4Gi降低
   DEFAULT_STORAGE_SIZE: "10Gi"
   
   # Network settings

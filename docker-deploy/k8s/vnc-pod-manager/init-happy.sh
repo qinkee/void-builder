@@ -157,20 +157,27 @@ else
 fi
 
 # Keep container running and monitor daemon health
-while true; do
-    sleep 30
+# Create log directory
+mkdir -p /var/log
+DAEMON_LOG="/var/log/daemon-monitor.log"
 
-    # Check if daemon is still running
-    if ! happy daemon status > /dev/null 2>&1; then
-        echo "[$(date)] Daemon stopped, restarting..."
-        happy daemon start
+echo "✓ Daemon monitor started (checking every 20s)"
+echo "$(date '+%Y-%m-%d %H:%M:%S') - Daemon monitor started" >> "$DAEMON_LOG"
+
+while true; do
+    sleep 20  # 每20秒检查一次（从30秒优化）
+
+    # Check if daemon is still running (使用pgrep更快速)
+    if ! pgrep -f 'happy.*daemon' > /dev/null 2>&1; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - ⚠️  Happy daemon stopped, auto-restarting..." | tee -a "$DAEMON_LOG"
+        happy daemon start >> "$DAEMON_LOG" 2>&1
         sleep 3
 
         # Verify restart
-        if happy daemon status > /dev/null 2>&1; then
-            echo "[$(date)] Daemon restarted successfully"
+        if pgrep -f 'happy.*daemon' > /dev/null 2>&1; then
+            echo "$(date '+%Y-%m-%d %H:%M:%S') - ✓ Daemon restarted successfully" | tee -a "$DAEMON_LOG"
         else
-            echo "[$(date)] Failed to restart daemon"
+            echo "$(date '+%Y-%m-%d %H:%M:%S') - ✗ Failed to restart daemon" | tee -a "$DAEMON_LOG"
         fi
     fi
 done

@@ -1,0 +1,59 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: disk-cleanup
+  namespace: vnc-system
+  labels:
+    app: disk-cleanup
+spec:
+  # 每天凌晨2点执行
+  schedule: "0 2 * * *"
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: disk-cleanup-job
+        spec:
+          # 在master节点执行
+          nodeSelector:
+            node-role.kubernetes.io/control-plane: ""
+          hostNetwork: true
+          hostPID: true
+          containers:
+          - name: cleanup
+            image: alpine:3.18
+            command: ["/bin/sh"]
+            args:
+            - -c
+            - |
+              echo "=== 开始磁盘清理 ==="
+              echo "清理前磁盘使用:"
+              df -h /host/ | grep -E 'Filesystem|centos-root'
+
+              echo ""
+              echo "清理crictl镜像..."
+              chroot /host crictl rmi --prune || true
+
+              echo ""
+              echo "清理Docker系统..."
+              chroot /host docker system prune -af --volumes || true
+
+              echo ""
+              echo "清理后磁盘使用:"
+              df -h /host/ | grep -E 'Filesystem|centos-root'
+
+              echo ""
+              echo "=== 磁盘清理完成 ==="
+            securityContext:
+              privileged: true
+            volumeMounts:
+            - name: host
+              mountPath: /host
+          volumes:
+          - name: host
+            hostPath:
+              path: /
+          restartPolicy: OnFailure

@@ -100,35 +100,37 @@ class PodManager:
     def delete_user_environment(self, user_id: str, keep_data: bool = True) -> bool:
         """
         Delete user environment
-        
+
         Args:
             user_id: User identifier
             keep_data: Whether to keep PVC data
-            
+
         Returns:
             True if deleted successfully
+
+        Note:
+            Since Service and Ingress have OwnerReference to Pod,
+            they will be automatically cascade-deleted when Pod is deleted.
+            We only need to explicitly delete the Pod (and optionally PVC).
         """
         try:
             with RedisLock(self.redis, f"delete_env_{user_id}", timeout=30).acquire_context():
-                # Delete Ingress
-                self.ingress.delete_pod_ingress(user_id)
-                
-                # Delete Service
-                self.k8s.delete_service(f"vnc-service-{user_id}")
-                
-                # Delete Pod
+                # Delete Pod - this will cascade delete Service and Ingress
+                # due to OwnerReference relationships
                 self.k8s.delete_pod(f"vnc-{user_id}")
-                
-                # Optionally delete PVC
+                logger.info(f"Deleted pod vnc-{user_id}, Service and Ingress will be cascade-deleted automatically")
+
+                # Optionally delete PVC (not cascade-deleted, must be explicit)
                 if not keep_data:
                     self.k8s.delete_pvc(f"pvc-{user_id}")
-                
+                    logger.info(f"Deleted PVC pvc-{user_id}")
+
                 # Clear cache
                 self.redis.delete(f"environment:{user_id}")
-                
+
                 logger.info(f"Successfully deleted environment for user {user_id}")
                 return True
-                
+
         except Exception as e:
             logger.error(f"Failed to delete environment for user {user_id}: {e}")
             raise

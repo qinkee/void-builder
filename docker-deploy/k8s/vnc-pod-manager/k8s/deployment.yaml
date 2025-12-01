@@ -6,7 +6,7 @@ metadata:
   labels:
     app: vnc-manager-api
 spec:
-  replicas: 3  # High availability with 3 replicas
+  replicas: 2  # 2 replicas for production
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -41,11 +41,11 @@ spec:
             name: vnc-manager-secret
         resources:
           requests:
-            cpu: 100m
-            memory: 256Mi
+            cpu: 200m          # 从100m增加，提供更多CPU资源
+            memory: 512Mi      # 从256Mi增加，避免OOM
           limits:
-            cpu: 500m
-            memory: 512Mi
+            cpu: 1000m         # 从500m增加，处理突发负载
+            memory: 1Gi        # 从512Mi增加，提高稳定性
         livenessProbe:
           httpGet:
             path: /health
