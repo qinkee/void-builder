@@ -3,6 +3,7 @@
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query, Form
 from fastapi.responses import StreamingResponse, Response
 from typing import Optional
+from urllib.parse import quote
 import logging
 import os
 
@@ -101,15 +102,61 @@ async def download_file(
         from app.utils.file_helpers import FileHelper
         mime_type = FileHelper.get_mime_type(filename)
 
+        # 使用 RFC 5987 规范编码文件名，支持中文等非 ASCII 字符
+        # 同时提供 ASCII 回退和 UTF-8 编码版本
+        encoded_filename = quote(filename, safe='')
+
         return Response(
             content=content,
             media_type=mime_type,
             headers={
-                "Content-Disposition": f'attachment; filename="{filename}"'
+                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
             }
         )
     except Exception as e:
         logger.error(f"Failed to download file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{pod_name}/files/download-archive")
+async def download_directory_archive(
+    pod_name: str,
+    dir_path: str = Query(..., description="目录路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    打包下载目录为 tar.gz 格式
+
+    - **pod_name**: Pod 名称
+    - **dir_path**: 目录路径
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        # 创建目录压缩包
+        archive_data = pod_file_manager.create_directory_archive(pod_name, dir_path)
+
+        # 使用目录名作为压缩包名称
+        dir_name = os.path.basename(dir_path.rstrip('/'))
+        filename = f"{dir_name}.tar.gz"
+
+        # 使用 RFC 5987 规范编码文件名，支持中文等非 ASCII 字符
+        encoded_filename = quote(filename, safe='')
+
+        return Response(
+            content=archive_data,
+            media_type="application/gzip",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
+            }
+        )
+    except Exception as e:
+        logger.error(f"Failed to download directory archive: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

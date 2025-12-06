@@ -20,6 +20,7 @@ class FileHelper:
         ".fodt": "word",
         ".rtf": "word",
         ".txt": "word",
+        ".pdf": "word",  # PDF 文件
 
         # Excel
         ".xls": "cell",

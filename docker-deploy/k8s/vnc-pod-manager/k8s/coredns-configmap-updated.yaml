@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns
+  namespace: kube-system
+  labels:
+    addonmanager.kubernetes.io/mode: EnsureExists
+data:
+  Corefile: |
+    .:53 {
+        errors
+        health {
+            lameduck 5s
+        }
+        ready
+
+        # 为 OnlyOffice 添加内部 DNS 解析
+        # 让集群内部访问 api.vnc.service.thinkgs.cn 时直接解析到 Ingress Controller
+        hosts {
+            10.233.105.35 api.vnc.service.thinkgs.cn
+            fallthrough
+        }
+
+        kubernetes cluster.local in-addr.arpa ip6.arpa {
+          pods insecure
+          fallthrough in-addr.arpa ip6.arpa
+        }
+        prometheus :9153
+        # 明确指定上游DNS服务器（优先使用国内DNS 114.114.114.114）
+        forward . 114.114.114.114 8.8.8.8 8.8.4.4 {
+          prefer_udp
+          max_concurrent 1000
+        }
+        cache 300
+        loop
+        reload
+        loadbalance
+    }

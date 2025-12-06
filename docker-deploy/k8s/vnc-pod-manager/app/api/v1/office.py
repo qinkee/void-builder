@@ -56,7 +56,12 @@ async def get_preview_config(
             readonly=readonly
         )
 
-        return config
+        # 返回配置和 OnlyOffice 服务 URL
+        from app.config import settings
+        return {
+            "onlyoffice_url": settings.onlyoffice_public_url,
+            "config": config
+        }
 
     except HTTPException:
         raise
@@ -91,15 +96,19 @@ async def download_for_onlyoffice(
 
         from app.utils.file_helpers import FileHelper
         import os
+        from urllib.parse import quote
 
         filename = os.path.basename(file_path)
         mime_type = FileHelper.get_mime_type(filename)
+
+        # RFC 5987 编码，支持中文文件名
+        encoded_filename = quote(filename, safe='')
 
         return Response(
             content=content,
             media_type=mime_type,
             headers={
-                "Content-Disposition": f'attachment; filename="{filename}"'
+                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
             }
         )
 

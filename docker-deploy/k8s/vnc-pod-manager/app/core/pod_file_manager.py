@@ -101,14 +101,14 @@ class PodFileManager:
             stat_output = self._exec_command(pod_name, ['stat', '-c', '%s', file_path])
             file_size = int(stat_output.strip())
 
-            # 小文件使用 cat，大文件使用 tar
-            if file_size < 10 * 1024 * 1024:  # 10MB
-                command = ['cat', file_path]
-                content = self._exec_command(pod_name, command, binary=True)
-                return content
-            else:
-                # 大文件使用 tar stream
-                return self._download_file_tar(pod_name, file_path)
+            # 使用 base64 编码方式读取文件，避免二进制数据传输问题
+            # base64 编码后是纯 ASCII 字符，可以安全地通过 K8s stream 传输
+            command = ['sh', '-c', f'base64 < "{file_path}"']
+            base64_output = self._exec_command(pod_name, command, binary=False)
+
+            # 解码 base64
+            import base64
+            return base64.b64decode(base64_output)
 
         except Exception as e:
             logger.error(f"Failed to read file {file_path} in pod {pod_name}: {e}")
@@ -372,7 +372,13 @@ class PodFileManager:
                 if resp.peek_stdout():
                     chunk = resp.read_stdout()
                     if binary:
-                        output_data.append(chunk if isinstance(chunk, bytes) else chunk.encode('utf-8'))
+                        # 🔧 修复：K8s stream 返回的是字符串，需要用 latin-1 编码来保留所有字节
+                        # latin-1 (iso-8859-1) 是单字节编码，可以完整保留 0-255 的所有字节值
+                        # 这样可以避免二进制文件（如图片、PDF）被损坏
+                        if isinstance(chunk, bytes):
+                            output_data.append(chunk)
+                        else:
+                            output_data.append(chunk.encode('latin-1'))
                     else:
                         output_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
                 if resp.peek_stderr():
@@ -428,6 +434,47 @@ class PodFileManager:
             logger.error(f"Failed to download file via tar: {e}")
             raise
 
+    def create_directory_archive(self, pod_name: str, dir_path: str) -> bytes:
+        """
+        打包目录为 tar.gz 格式
+
+        Args:
+            pod_name: Pod 名称
+            dir_path: 目录路径
+
+        Returns:
+            tar.gz 压缩包的二进制数据
+        """
+        # 安全验证
+        FileSecurityValidator.validate_path(dir_path)
+
+        try:
+            # 使用 tar 命令打包目录
+            # -czf: c=create, z=gzip, f=file
+            # -: 输出到 stdout
+            # -C: 切换到指定目录
+            # .: 打包当前目录的所有内容（不包含目录本身）
+            parent_dir = os.path.dirname(dir_path)
+            dir_name = os.path.basename(dir_path)
+
+            # 如果是根目录或根目录的子目录，需要特殊处理
+            if not parent_dir or parent_dir == '/':
+                parent_dir = '/'
+
+            command = ['tar', 'czf', '-', '-C', parent_dir, dir_name]
+            logger.info(f"Creating archive for directory {dir_path} in pod {pod_name}")
+
+            tar_data = self._exec_command(pod_name, command, binary=True)
+
+            size_mb = len(tar_data) / (1024 * 1024)
+            logger.info(f"Archive created successfully: {size_mb:.2f} MB")
+
+            return tar_data
+
+        except Exception as e:
+            logger.error(f"Failed to create directory archive for {dir_path} in pod {pod_name}: {e}")
+            raise HTTPException(status_code=500, detail=f"Failed to create archive: {str(e)}")
+
     def _upload_tar(self, pod_name: str, file_path: str, content: bytes):
         """
         使用 tar 方式上传文件
@@ -440,7 +487,7 @@ class PodFileManager:
         try:
             file_size_mb = len(content) / (1024 * 1024)
             logger.info(f"Creating tar archive for {file_size_mb:.2f} MB file: {file_path}")
-            
+
             # 创建 tar 包
             tar_buffer = io.BytesIO()
             with tarfile.open(fileobj=tar_buffer, mode='w') as tar:
@@ -462,7 +509,7 @@ class PodFileManager:
             command = ['tar', 'xf', '-', '-C', dir_path]
 
             logger.info(f"Starting tar upload to pod {pod_name}, directory: {dir_path}")
-            
+
             # 使用 stdin 传输 tar 数据
             resp = stream(
                 self.v1.connect_get_namespaced_pod_exec,
@@ -480,23 +527,23 @@ class PodFileManager:
             chunk_size = 1024 * 1024  # 1MB chunks
             total_written = 0
             tar_data_io = io.BytesIO(tar_data)
-            
+
             while True:
                 chunk = tar_data_io.read(chunk_size)
                 if not chunk:
                     break
                 resp.write_stdin(chunk)
                 total_written += len(chunk)
-                
+
                 # 每写入 10MB 记录一次进度
                 if total_written % (10 * 1024 * 1024) < chunk_size:
                     logger.debug(f"Tar upload progress: {total_written / (1024 * 1024):.2f} MB")
-            
+
             logger.info(f"Tar data written: {total_written / (1024 * 1024):.2f} MB")
-            
+
             # 等待命令完成
             resp.close()
-            
+
             logger.info(f"Tar upload completed successfully: {file_path}")
 
         except Exception as e:
