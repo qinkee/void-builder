@@ -36,6 +36,14 @@ def get_office_token_manager():
     return office_token_manager
 
 
+def get_skill_parser():
+    """Get the global SkillParser instance"""
+    from app.main import skill_parser
+    if skill_parser is None:
+        raise HTTPException(status_code=500, detail="SkillParser not initialized")
+    return skill_parser
+
+
 async def get_current_user(authorization: str = Header(None)):
     """Extract and validate user from Authorization header"""
     from app.main import token_manager

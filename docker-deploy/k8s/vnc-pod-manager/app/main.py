@@ -15,8 +15,9 @@ from app.core.redis_lock import RedisLock, RedisConnectionPool
 from app.core.token_manager import TokenManager
 from app.core.pod_file_manager import PodFileManager
 from app.core.office_manager import OnlyOfficeManager
+from app.core.skill_parser import SkillParser
 from app.utils.office_token import OfficeTokenManager
-from app.api.v1 import pods, health, monitor, files, office, chats
+from app.api.v1 import pods, health, monitor, files, office, chats, skills
 
 # Configure logging
 logging.basicConfig(
@@ -34,12 +35,13 @@ token_manager = None
 pod_file_manager = None
 office_manager = None
 office_token_manager = None
+skill_parser = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager"""
     global k8s_manager, ingress_manager, tcp_proxy_manager, redis_client, token_manager
-    global pod_file_manager, office_manager, office_token_manager
+    global pod_file_manager, office_manager, office_token_manager, skill_parser
 
     # Startup
     logger.info("Starting VNC Pod Manager API")
@@ -78,10 +80,16 @@ async def lifespan(app: FastAPI):
         token_manager=office_token_manager
     )
 
+    # Initialize Skill Parser
+    skill_parser = SkillParser(
+        k8s_client=k8s_manager,
+        namespace=settings.k8s_namespace_pods
+    )
+
     # Ensure namespaces exist
     k8s_manager.create_namespace_if_not_exists(settings.k8s_namespace_pods)
 
-    logger.info("File and OnlyOffice managers initialized")
+    logger.info("File, OnlyOffice, and Skill Parser managers initialized")
     logger.info("VNC Pod Manager API started successfully")
 
     yield
@@ -927,6 +935,7 @@ async def get_metrics():
 # Register new routers
 app.include_router(files.router, prefix="/api/v1")
 app.include_router(office.router, prefix="/api/v1")
+app.include_router(skills.router, prefix="/api/v1")
 app.include_router(chats.router, prefix="/api/v1/chats", tags=["聊天符号链接"])
 
 if __name__ == "__main__":

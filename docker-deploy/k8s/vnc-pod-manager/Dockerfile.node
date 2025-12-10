@@ -14,7 +14,7 @@ RUN echo "deb [trusted=yes] http://mirrors.aliyun.com/debian/ bullseye main cont
     echo "deb [trusted=yes] http://mirrors.aliyun.com/debian/ bullseye-updates main contrib non-free" >> /etc/apt/sources.list && \
     echo "deb [trusted=yes] http://mirrors.aliyun.com/debian-security bullseye-security main contrib non-free" >> /etc/apt/sources.list
 
-# Install Python 3, pip, curl, jq and other utilities
+# Install Python 3, pip, curl, jq, system dependencies for Office skills
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     python3 \
@@ -23,11 +23,30 @@ RUN apt-get update && \
     curl \
     jq \
     procps \
+    pandoc \
+    libreoffice \
+    poppler-utils \
+    tesseract-ocr \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Upgrade npm to latest version
+# Install Python packages for Office document skills
+RUN python3 -m pip install --no-cache-dir \
+    xlrd==2.0.1 \
+    python-docx \
+    openpyxl \
+    python-pptx \
+    PyPDF2 \
+    defusedxml \
+    pytesseract \
+    pdf2image \
+    pypdf \
+    pandas \
+    markitdown
+
+# Upgrade npm to latest version and install global packages
 RUN npm install -g npm@latest && \
+    npm install -g docx && \
     node --version && \
     npm --version
 
@@ -52,6 +71,10 @@ RUN chmod +x /usr/local/bin/init-happy.sh /usr/local/bin/list-sessions.sh /usr/l
 # Copy CLAUDE.md to /root/.claude directory
 RUN mkdir -p /root/.claude
 COPY CLAUDE.md /root/.claude/CLAUDE.md
+
+# Copy Office document skills to /root/.claude/skills
+RUN mkdir -p /root/.claude/skills
+COPY document-skills /root/.claude/skills/
 
 # Verify installations
 RUN python3 --version && \
