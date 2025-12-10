@@ -115,6 +115,7 @@ class SkillParser:
         # 使用 curl 下载文件到 Pod
         command = [
             "curl",
+            "-s",  # 静默模式，不显示进度信息
             "-L",  # 跟随重定向
             "-f",  # 失败时返回错误
             "-o", file_path,
@@ -145,22 +146,28 @@ class SkillParser:
 
         # 根据文件扩展名选择解压命令
         if file_path.endswith('.zip'):
-            command = ["unzip", "-q", "-o", file_path, "-d", extract_dir]
+            # 使用 python3 解压 zip 文件（因为 unzip 命令可能不可用）
+            python_script = f"""
+import zipfile
+with zipfile.ZipFile("{file_path}", "r") as zip_ref:
+    zip_ref.extractall("{extract_dir}")
+"""
+            command = ["python3", "-c", python_script]
         elif file_path.endswith('.tar.gz') or file_path.endswith('.tgz'):
             command = ["tar", "-xzf", file_path, "-C", extract_dir]
         elif file_path.endswith('.tar'):
             command = ["tar", "-xf", file_path, "-C", extract_dir]
         elif file_path.endswith('.rar'):
-            command = ["unrar", "x", "-o+", file_path, extract_dir]
+            # RAR 使用 python 的 rarfile 模块
+            python_script = f"""
+import rarfile
+with rarfile.RarFile("{file_path}") as rar_ref:
+    rar_ref.extractall("{extract_dir}")
+"""
+            command = ["python3", "-c", python_script]
         elif file_path.endswith('.gz'):
-            # gz 文件需要特殊处理
-            output_file = os.path.join(extract_dir, os.path.basename(file_path)[:-3])
-            command = ["gunzip", "-c", file_path]
-            result = await self._exec_command(pod_name, command)
-            # 将输出写入文件
-            write_command = ["sh", "-c", f"echo '{result}' > {output_file}"]
-            await self._exec_command(pod_name, write_command)
-            return extract_dir
+            # gz 文件解压
+            command = ["gunzip", "-c", file_path, ">", os.path.join(extract_dir, os.path.basename(file_path)[:-3])]
         else:
             raise HTTPException(
                 status_code=400,
@@ -184,13 +191,28 @@ class SkillParser:
         timeout: int
     ) -> Dict[str, str]:
         """使用 Happy CLI 分析技能"""
-        # 构造 Happy CLI 命令
-        # 使用 happy cli 检查技能目录并返回名称和描述
-        prompt = "请检查这个技能并返回名称和中文的描述，返回格式为JSON: {\\\"name\\\": \\\"技能名称\\\", \\\"description\\\": \\\"技能描述\\\"}"
+        # 构造 Happy CLI 命令 - 让Claude读取SKILL.md并提取name和description
+        # 关闭全域感知和联网搜索，只关注当前目录
+        prompt = """关闭全域感知，关闭联网搜索。
+
+请检查当前目录中的SKILL.md文件，提取YAML frontmatter中的name和description字段。
+
+技能包结构说明：
+- 必须包含SKILL.md文件
+- SKILL.md文件开头有YAML frontmatter（用---包围）
+- frontmatter中包含name（技能名称）和description（技能描述）字段
+
+请按以下步骤操作：
+1. 查找SKILL.md文件（可能在当前目录或子目录中）
+2. 读取SKILL.md文件内容
+3. 解析YAML frontmatter，提取name和description字段
+4. 返回JSON格式: {"name": "技能名称", "description": "技能描述（中文翻译）"}
+
+注意：description如果是英文，请翻译成中文。"""
 
         command = [
             "sh", "-c",
-            f"cd {skill_dir} && happy --non-interactive '{prompt}'"
+            f"cd {skill_dir} && happy --print '{prompt}'"
         ]
 
         try:

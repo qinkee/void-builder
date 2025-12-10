@@ -34,22 +34,22 @@ class TokenManager:
     def validate_token(self, token: str) -> Optional[Dict[str, Any]]:
         """
         Validate API token against MySQL database
-        
+
         Args:
             token: API token (e.g., "sk-5Xqty9Vx3MiMSLp06eF585Aa01404f9f81594aB33a5360A3")
-        
+
         Returns:
             User info dict if valid, None otherwise
         """
         if not token or not isinstance(token, str):
             logger.warning("Invalid token format: empty or not string")
             return None
-        
+
         # Basic validation - check if starts with expected prefix
         if not token.startswith(self.token_prefix):
             logger.warning(f"Invalid token format: doesn't start with {self.token_prefix}")
             return None
-        
+
         # Check blacklist first
         if self.is_blacklisted(token):
             logger.warning(f"Blacklisted token attempted: {token[:20]}...")
