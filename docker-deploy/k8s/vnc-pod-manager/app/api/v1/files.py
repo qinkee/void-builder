@@ -1,9 +1,10 @@
 """Pod 文件操作 API 端点"""
 
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query, Form
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query, Form, Body
 from fastapi.responses import StreamingResponse, Response
 from typing import Optional
 from urllib.parse import quote
+from pydantic import BaseModel
 import logging
 import os
 
@@ -12,6 +13,12 @@ from app.dependencies import get_current_user, get_pod_file_manager
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/pods", tags=["files"])
+
+
+class WriteFileRequest(BaseModel):
+    """写入文件请求体"""
+    file_path: str
+    content: str
 
 
 @router.get("/{pod_name}/files")
@@ -367,6 +374,47 @@ async def copy_file(
     except Exception as e:
         logger.error(f"Failed to copy file: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/{pod_name}/files/write")
+async def write_file(
+    pod_name: str,
+    request: WriteFileRequest,
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    写入文件内容（直接覆盖或创建新文件）
+
+    - **pod_name**: Pod 名称
+    - **file_path**: 文件路径（在 request body 中）
+    - **content**: 文件内容（字符串，在 request body 中）
+    """
+    user_id = user_info["user_id"]
+
+    # 验证 Pod 所有权
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    try:
+        # 将字符串内容转换为 bytes
+        content_bytes = request.content.encode('utf-8')
+
+        # 写入文件
+        pod_file_manager.write_file(pod_name, request.file_path, content_bytes)
+
+        return {
+            "status": "success",
+            "message": "File written successfully",
+            "path": request.file_path,
+            "size": len(content_bytes)
+        }
+    except HTTPException:
+        # 重新抛出 HTTPException
+        raise
+    except Exception as e:
+        logger.error(f"Failed to write file {request.file_path}: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to write file: {str(e)}")
 
 
 # Dependency injection functions
