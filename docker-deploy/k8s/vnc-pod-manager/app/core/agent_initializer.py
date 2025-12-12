@@ -6,6 +6,8 @@ import logging
 import httpx
 from typing import Dict, List, Optional
 from kubernetes.stream import stream
+from redis import Redis
+from datetime import datetime
 
 from app.models.agent import AgentAPIResponse, AgentData
 from app.core.task_manager import TaskManager
@@ -23,7 +25,8 @@ class AgentInitializer:
         namespace: str,
         pod_file_manager,
         skill_parser,
-        task_manager: TaskManager
+        task_manager: TaskManager,
+        redis_client: Redis
     ):
         """
         初始化
@@ -34,12 +37,15 @@ class AgentInitializer:
             pod_file_manager: Pod 文件管理器
             skill_parser: 技能解析器
             task_manager: 任务管理器
+            redis_client: Redis 客户端（用于版本缓存）
         """
         self.v1 = k8s_client.v1
         self.namespace = namespace
         self.pod_file_manager = pod_file_manager
         self.skill_parser = skill_parser
         self.task_manager = task_manager
+        self.redis = redis_client
+        self.version_cache_ttl = 7 * 24 * 3600  # 7天
 
     async def initialize_agent(
         self,
@@ -47,7 +53,8 @@ class AgentInitializer:
         agent_id: str,
         task_id: str,
         user_token: str = None,
-        timeout: int = 600
+        timeout: int = 600,
+        version: int = None
     ):
         """
         初始化智能体（后台任务）
@@ -58,8 +65,22 @@ class AgentInitializer:
             task_id: 任务 ID
             user_token: 用户 API token（用于 IM API 认证）
             timeout: 超时时间（秒）
+            version: 智能体配置版本号（用于去重）
         """
         try:
+            # 0. 如果提供了版本号，检查 Redis 缓存
+            if version is not None:
+                cache_key = f"agent_init:{pod_name}:{agent_id}:{version}"
+                cached_result = self.redis.get(cache_key)
+
+                if cached_result:
+                    logger.info(f"Task {task_id}: Agent {agent_id} version {version} already initialized. Using cache.")
+                    # 直接标记为成功
+                    self.task_manager.complete_task(task_id)
+                    return
+                else:
+                    logger.info(f"Task {task_id}: No cache found for agent {agent_id} version {version}. Proceeding with initialization.")
+
             # 更新状态为处理中
             self.task_manager.update_task_status(
                 task_id,
@@ -135,6 +156,17 @@ class AgentInitializer:
             # 5. 标记任务完成
             self.task_manager.complete_task(task_id)
             logger.info(f"Task {task_id}: Agent initialization completed")
+
+            # 6. 如果提供了版本号，写入 Redis 缓存
+            if version is not None:
+                cache_key = f"agent_init:{pod_name}:{agent_id}:{version}"
+                cache_value = json.dumps({
+                    "status": "success",
+                    "completed_at": datetime.now().isoformat(),
+                    "task_id": task_id
+                }, ensure_ascii=False)
+                self.redis.setex(cache_key, self.version_cache_ttl, cache_value)
+                logger.info(f"Task {task_id}: Cached initialization result for agent {agent_id} version {version}")
 
         except Exception as e:
             error_msg = f"Agent initialization failed: {str(e)}"

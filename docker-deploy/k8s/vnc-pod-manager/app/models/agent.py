@@ -58,6 +58,7 @@ class AgentData(BaseModel):
     userId: int
     createdTime: int
     updatedTime: int
+    version: Optional[int] = 1  # 配置版本号（用于去重）
 
 
 class AgentAPIResponse(BaseModel):
@@ -70,6 +71,7 @@ class AgentAPIResponse(BaseModel):
 class AgentInitRequest(BaseModel):
     """智能体初始化请求"""
     agent_id: str
+    version: Optional[int] = None  # 可选的版本号，用于Redis缓存去重
 
 
 class TaskProgress(BaseModel):

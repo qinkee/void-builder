@@ -52,7 +52,7 @@ async def initialize_agent(
         user_token = authorization[7:]
 
     # 获取全局管理器实例
-    from app.main import k8s_manager, task_manager, pod_file_manager, skill_parser
+    from app.main import k8s_manager, task_manager, pod_file_manager, skill_parser, redis_client
 
     try:
         # 创建任务（初始状态）
@@ -63,7 +63,7 @@ async def initialize_agent(
             total_mcp_servers=0
         )
 
-        logger.info(f"Created task {task_id} for pod {pod_name}, agent {request.agent_id}")
+        logger.info(f"Created task {task_id} for pod {pod_name}, agent {request.agent_id}, version {request.version}")
 
         # 创建初始化器实例
         from app.core.agent_initializer import AgentInitializer
@@ -74,7 +74,8 @@ async def initialize_agent(
             namespace=settings.k8s_namespace_pods,
             pod_file_manager=pod_file_manager,
             skill_parser=skill_parser,
-            task_manager=task_manager
+            task_manager=task_manager,
+            redis_client=redis_client
         )
 
         # 将初始化任务添加到后台任务
@@ -84,7 +85,8 @@ async def initialize_agent(
             agent_id=request.agent_id,
             task_id=task_id,
             user_token=user_token,  # 传递用户 token 用于 IM API 认证
-            timeout=600  # 10分钟超时
+            timeout=600,  # 10分钟超时
+            version=request.version  # 传递版本号
         )
 
         logger.info(f"Started background task for agent initialization: task_id={task_id}")
