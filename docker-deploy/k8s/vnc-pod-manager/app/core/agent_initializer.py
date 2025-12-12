@@ -1,0 +1,377 @@
+"""智能体初始化器 - 负责下载技能包、配置系统提示和初始化 MCP 服务器"""
+
+import os
+import json
+import logging
+import httpx
+from typing import Dict, List, Optional
+from kubernetes.stream import stream
+
+from app.models.agent import AgentAPIResponse, AgentData
+from app.core.task_manager import TaskManager
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+class AgentInitializer:
+    """智能体初始化器"""
+
+    def __init__(
+        self,
+        k8s_client,
+        namespace: str,
+        pod_file_manager,
+        skill_parser,
+        task_manager: TaskManager
+    ):
+        """
+        初始化
+
+        Args:
+            k8s_client: K8s 客户端实例
+            namespace: K8s 命名空间
+            pod_file_manager: Pod 文件管理器
+            skill_parser: 技能解析器
+            task_manager: 任务管理器
+        """
+        self.v1 = k8s_client.v1
+        self.namespace = namespace
+        self.pod_file_manager = pod_file_manager
+        self.skill_parser = skill_parser
+        self.task_manager = task_manager
+
+    async def initialize_agent(
+        self,
+        pod_name: str,
+        agent_id: str,
+        task_id: str,
+        user_token: str = None,
+        timeout: int = 600
+    ):
+        """
+        初始化智能体（后台任务）
+
+        Args:
+            pod_name: Pod 名称
+            agent_id: 智能体 ID
+            task_id: 任务 ID
+            user_token: 用户 API token（用于 IM API 认证）
+            timeout: 超时时间（秒）
+        """
+        try:
+            # 更新状态为处理中
+            self.task_manager.update_task_status(
+                task_id,
+                status="processing",
+                current_step="fetching_agent"
+            )
+
+            # 1. 获取智能体信息
+            logger.info(f"Task {task_id}: Fetching agent info for agent_id: {agent_id}")
+            agent_data = await self._fetch_agent_info(agent_id, user_token)
+
+            # 如果智能体不存在（历史会话场景），直接标记为成功
+            if agent_data is None:
+                logger.info(f"Task {task_id}: Agent {agent_id} not found. This is a legacy session. Marking as success.")
+                self.task_manager.complete_task(task_id)
+                return
+
+            # 更新任务的总数信息
+            total_skills = len(agent_data.skills) if agent_data.skills else 0
+            total_mcp = len(agent_data.mcp.servers) if agent_data.mcp and agent_data.mcp.enabled else 0
+
+            self.task_manager.update_task_status(
+                task_id,
+                **{
+                    "progress.total_skills": total_skills,
+                    "progress.total_mcp_servers": total_mcp
+                }
+            )
+
+            # 2. 下载并安装技能包
+            if agent_data.skills:
+                self.task_manager.update_task_status(task_id, current_step="installing_skills")
+                logger.info(f"Task {task_id}: Installing {len(agent_data.skills)} skills")
+
+                for skill in agent_data.skills:
+                    try:
+                        await self._install_skill(pod_name, str(skill.fileUrl), skill.name)
+                        self.task_manager.add_skill_installed(task_id, skill.name)
+                        logger.info(f"Task {task_id}: Skill installed: {skill.name}")
+                    except Exception as e:
+                        error_msg = f"Failed to install skill {skill.name}: {str(e)}"
+                        logger.error(error_msg)
+                        self.task_manager.add_error(task_id, error_msg)
+
+            # 3. 创建 CLAUDE.md 文件
+            self.task_manager.update_task_status(task_id, current_step="creating_claude_md")
+            logger.info(f"Task {task_id}: Creating CLAUDE.md file")
+
+            try:
+                await self._create_claude_md(pod_name, agent_data.systemPrompt)
+                self.task_manager.set_claude_md_created(task_id, True)
+                logger.info(f"Task {task_id}: CLAUDE.md created successfully")
+            except Exception as e:
+                error_msg = f"Failed to create CLAUDE.md: {str(e)}"
+                logger.error(error_msg)
+                self.task_manager.add_error(task_id, error_msg)
+
+            # 4. 初始化 MCP 服务器
+            if agent_data.mcp and agent_data.mcp.enabled and agent_data.mcp.servers:
+                self.task_manager.update_task_status(task_id, current_step="configuring_mcp")
+                logger.info(f"Task {task_id}: Initializing {len(agent_data.mcp.servers)} MCP servers")
+
+                for mcp_server in agent_data.mcp.servers:
+                    try:
+                        await self._install_mcp_server(pod_name, mcp_server)
+                        self.task_manager.add_mcp_server_initialized(task_id, mcp_server.name)
+                        logger.info(f"Task {task_id}: MCP server initialized: {mcp_server.name}")
+                    except Exception as e:
+                        error_msg = f"Failed to initialize MCP server {mcp_server.name}: {str(e)}"
+                        logger.error(error_msg)
+                        self.task_manager.add_error(task_id, error_msg)
+
+            # 5. 标记任务完成
+            self.task_manager.complete_task(task_id)
+            logger.info(f"Task {task_id}: Agent initialization completed")
+
+        except Exception as e:
+            error_msg = f"Agent initialization failed: {str(e)}"
+            logger.error(error_msg, exc_info=True)
+            self.task_manager.fail_task(task_id, error_msg)
+
+    async def _fetch_agent_info(self, agent_id: str, user_token: str = None) -> Optional[AgentData]:
+        """
+        从 API 获取智能体信息
+
+        Args:
+            agent_id: 智能体 ID
+            user_token: 用户 API token（用于认证）
+
+        Returns:
+            智能体数据对象，如果智能体不存在返回 None（历史会话场景）
+        """
+        api_url = f"{settings.im_api_url}/agent/{agent_id}"
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                # 构建请求头 - 必须包含 token-key
+                headers = {}
+                if user_token:
+                    headers["token-key"] = user_token
+
+                logger.info(f"Fetching agent info from {api_url} with token: {user_token[:20] if user_token else 'None'}...")
+                response = await client.get(api_url, headers=headers)
+
+                # 如果是404，说明智能体不存在（可能是历史会话），优雅降级
+                if response.status_code == 404:
+                    logger.warning(f"Agent {agent_id} not found (404). This might be a legacy session. Skipping initialization.")
+                    return None
+
+                response.raise_for_status()
+                data = response.json()
+
+                # 检查data字段是否为空（智能体不存在的另一种情况）
+                if not data or data.get('data') is None:
+                    logger.warning(f"Agent {agent_id} has no data. This might be a legacy session. Skipping initialization.")
+                    return None
+
+                # 解析响应
+                agent_response = AgentAPIResponse(**data)
+
+                # 验证返回码
+                if agent_response.code != 200:
+                    # 如果是智能体不存在的错误码，也优雅降级
+                    if agent_response.code == 404:
+                        logger.warning(f"Agent {agent_id} not found (API code 404). This might be a legacy session. Skipping initialization.")
+                        return None
+                    raise ValueError(f"API returned error code: {agent_response.code}, message: {agent_response.message}")
+
+                return agent_response.data
+
+        except httpx.HTTPStatusError as e:
+            # 404 错误特殊处理
+            if e.response.status_code == 404:
+                logger.warning(f"Agent {agent_id} not found (HTTP 404). This might be a legacy session. Skipping initialization.")
+                return None
+            logger.error(f"Failed to fetch agent info: {e}")
+            raise RuntimeError(f"Failed to fetch agent info from API: {str(e)}")
+        except httpx.HTTPError as e:
+            logger.error(f"Failed to fetch agent info: {e}")
+            raise RuntimeError(f"Failed to fetch agent info from API: {str(e)}")
+        except Exception as e:
+            logger.error(f"Error parsing agent info: {e}")
+            raise RuntimeError(f"Error parsing agent info: {str(e)}")
+
+    async def _install_skill(
+        self,
+        pod_name: str,
+        file_url: str,
+        skill_name: str
+    ):
+        """
+        下载并安装技能包到 /root/.claude/skills/{skill_name}/ 目录
+
+        Args:
+            pod_name: Pod 名称
+            file_url: 技能包文件 URL
+            skill_name: 技能名称
+        """
+        skills_dir = "/root/.claude/skills"
+
+        try:
+            # 1. 确保 skills 目录存在
+            await self._exec_command(pod_name, ["mkdir", "-p", skills_dir])
+
+            # 2. 创建临时目录
+            temp_dir = await self.skill_parser._create_temp_directory(pod_name)
+
+            try:
+                # 3. 下载技能包
+                skill_file = await self.skill_parser._download_file_to_pod(
+                    pod_name, file_url, temp_dir
+                )
+
+                # 4. 创建技能目标目录
+                skill_target_dir = os.path.join(skills_dir, skill_name)
+                await self._exec_command(pod_name, ["mkdir", "-p", skill_target_dir])
+
+                # 5. 根据文件类型解压到目标目录
+                if skill_file.endswith('.zip'):
+                    # 使用 Python 解压 ZIP 文件
+                    python_script = f"""
+import zipfile
+with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
+    zip_ref.extractall("{skill_target_dir}")
+"""
+                    await self._exec_command(
+                        pod_name,
+                        ["python3", "-c", python_script]
+                    )
+                elif skill_file.endswith(('.tar.gz', '.tgz')):
+                    await self._exec_command(
+                        pod_name,
+                        ["tar", "-xzf", skill_file, "-C", skill_target_dir]
+                    )
+                elif skill_file.endswith('.tar'):
+                    await self._exec_command(
+                        pod_name,
+                        ["tar", "-xf", skill_file, "-C", skill_target_dir]
+                    )
+                else:
+                    raise ValueError(f"Unsupported file format: {skill_file}")
+
+                logger.info(f"Skill {skill_name} extracted to: {skill_target_dir}")
+
+            finally:
+                # 6. 清理临时目录
+                await self.skill_parser._cleanup_temp_directory(pod_name, temp_dir)
+
+        except Exception as e:
+            logger.error(f"Failed to install skill {skill_name}: {e}")
+            raise
+
+    async def _create_claude_md(
+        self,
+        pod_name: str,
+        system_prompt: str
+    ):
+        """
+        创建 /root/workspace/CLAUDE.md 文件
+
+        Args:
+            pod_name: Pod 名称
+            system_prompt: 系统提示内容（直接写入）
+        """
+        claude_md_path = "/root/workspace/CLAUDE.md"
+
+        try:
+            # 确保 workspace 目录存在
+            await self._exec_command(pod_name, ["mkdir", "-p", "/root/workspace"])
+
+            # 写入文件内容
+            content = system_prompt.encode('utf-8')
+            self.pod_file_manager.write_file(pod_name, claude_md_path, content)
+
+            logger.info(f"Created CLAUDE.md at {claude_md_path}")
+
+        except Exception as e:
+            logger.error(f"Failed to create CLAUDE.md: {e}")
+            raise
+
+    async def _install_mcp_server(
+        self,
+        pod_name: str,
+        mcp_server
+    ):
+        """
+        安装和配置 MCP 服务器
+
+        Args:
+            pod_name: Pod 名称
+            mcp_server: MCP 服务器配置（url 实际是 command）
+        """
+        try:
+            # 1. 根据 command 判断是否需要安装依赖
+            # 例如：如果是 npx 命令，可能需要先安装 npm 包
+            command = mcp_server.url  # url 字段实际存储的是 command
+
+            if command.startswith("npx"):
+                # 提取包名（如果在 description 中有提到）
+                # 或者假设 name 就是包名
+                # 这里简化处理，不进行额外安装
+                logger.info(f"MCP server {mcp_server.name} uses npx, assuming package is available")
+
+            # 2. 更新 Claude 配置文件
+            config_path = "/root/.claude/claude_desktop_config.json"
+
+            # 读取现有配置
+            try:
+                config_content = self.pod_file_manager.read_file(pod_name, config_path)
+                config = json.loads(config_content.decode('utf-8'))
+            except:
+                # 如果文件不存在或解析失败，创建新配置
+                config = {"mcpServers": {}}
+
+            # 添加 MCP 服务器配置
+            if "mcpServers" not in config:
+                config["mcpServers"] = {}
+
+            # 将 url（实际是 command）解析为 command 和 args
+            # 简单起见，我们假设 url 就是完整的 command
+            # 如果需要更复杂的解析，可以在这里扩展
+            config["mcpServers"][mcp_server.name] = {
+                "command": command,
+                "args": [],  # 可以根据 description 进一步解析
+                "env": {}
+            }
+
+            # 写回配置文件
+            config_content = json.dumps(config, indent=2, ensure_ascii=False).encode('utf-8')
+            self.pod_file_manager.write_file(pod_name, config_path, config_content)
+
+            logger.info(f"MCP server {mcp_server.name} configured in claude_desktop_config.json")
+
+        except Exception as e:
+            logger.error(f"Failed to install MCP server {mcp_server.name}: {e}")
+            raise
+
+    async def _exec_command(
+        self,
+        pod_name: str,
+        command: List[str],
+        timeout: int = 30
+    ) -> str:
+        """
+        在 Pod 中执行命令
+
+        Args:
+            pod_name: Pod 名称
+            command: 命令列表
+            timeout: 超时时间
+
+        Returns:
+            命令输出
+        """
+        return await self.skill_parser._exec_command(pod_name, command, timeout)

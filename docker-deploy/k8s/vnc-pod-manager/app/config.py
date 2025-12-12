@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     nfs_archive_path: str = "/home/nfs_share/minio-data/box-im/im"  # 归档目录路径（MinIO的im目录）
 
     # IM API配置（用于查询私聊会话和群组）
-    im_api_url: str = "http://192.168.10.14:8888"  # IM平台API地址
+    im_api_url: str = "http://192.168.10.254:8888"  # IM平台API地址（集群内网IP）
 
     class Config:
         env_file = ".env"

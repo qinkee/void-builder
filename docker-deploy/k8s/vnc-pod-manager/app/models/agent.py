@@ -1,0 +1,109 @@
+"""智能体相关数据模型"""
+
+from pydantic import BaseModel, HttpUrl
+from typing import List, Optional, Dict, Any
+from datetime import datetime
+
+
+class MCPServer(BaseModel):
+    """MCP 服务器配置
+
+    注意：根据 API 返回格式，url 字段实际存储的是 command
+    """
+    url: str  # 实际是 command，如 "npx"、"node" 等
+    name: str  # 服务器名称
+    description: str  # 服务器描述
+
+
+class MCPConfig(BaseModel):
+    """MCP 配置"""
+    enabled: bool
+    servers: List[MCPServer] = []
+
+
+class Skill(BaseModel):
+    """技能配置"""
+    name: str
+    fileUrl: HttpUrl
+    skillId: str
+    description: str
+    status: Optional[str] = None
+
+
+class Workflow(BaseModel):
+    """工作流配置"""
+    id: str
+    name: str
+    description: str
+
+
+class WorkflowConfig(BaseModel):
+    """工作流配置"""
+    enabled: bool
+    workflows: List[Workflow] = []
+
+
+class AgentData(BaseModel):
+    """智能体数据（API 返回的 data 字段）"""
+    id: int
+    agentId: str
+    agentName: str
+    avatarUrl: str
+    description: str
+    systemPrompt: str  # 系统提示内容（直接写入 CLAUDE.md）
+    model: Optional[str] = None
+    skills: Optional[List[Skill]] = []
+    workflow: Optional[WorkflowConfig] = None
+    mcp: Optional[MCPConfig] = None
+    userId: int
+    createdTime: int
+    updatedTime: int
+
+
+class AgentAPIResponse(BaseModel):
+    """智能体 API 响应"""
+    code: int
+    message: str
+    data: AgentData
+
+
+class AgentInitRequest(BaseModel):
+    """智能体初始化请求"""
+    agent_id: str
+
+
+class TaskProgress(BaseModel):
+    """任务进度"""
+    current_step: str  # 当前步骤：fetching_agent|installing_skills|creating_claude_md|configuring_mcp
+    total_steps: int = 4  # 总步骤数
+    skills_installed: int = 0  # 已安装技能数
+    total_skills: int = 0  # 总技能数
+    mcp_servers_configured: int = 0  # 已配置 MCP 服务器数
+    total_mcp_servers: int = 0  # 总 MCP 服务器数
+
+
+class TaskDetails(BaseModel):
+    """任务详情"""
+    skills_installed: List[str] = []  # 已安装的技能名称列表
+    systemPrompt_created: bool = False  # CLAUDE.md 是否创建成功
+    mcp_servers_initialized: List[str] = []  # 已初始化的 MCP 服务器名称列表
+
+
+class AgentInitResponse(BaseModel):
+    """智能体初始化响应（异步）"""
+    status: str  # accepted
+    task_id: str  # 任务 ID
+    message: str
+
+
+class TaskStatusResponse(BaseModel):
+    """任务状态查询响应"""
+    task_id: str
+    pod_name: str
+    agent_id: str
+    status: str  # pending|processing|success|partial_success|failed
+    progress: Optional[TaskProgress] = None
+    result: Optional[TaskDetails] = None
+    errors: List[str] = []
+    created_at: str
+    updated_at: str

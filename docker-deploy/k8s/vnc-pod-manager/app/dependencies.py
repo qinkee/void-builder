@@ -44,6 +44,14 @@ def get_skill_parser():
     return skill_parser
 
 
+def get_task_manager():
+    """Get the global TaskManager instance"""
+    from app.main import task_manager
+    if task_manager is None:
+        raise HTTPException(status_code=500, detail="TaskManager not initialized")
+    return task_manager
+
+
 async def get_current_user(authorization: str = Header(None)):
     """Extract and validate user from Authorization header"""
     from app.main import token_manager
