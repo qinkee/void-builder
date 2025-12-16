@@ -368,7 +368,7 @@ class PodFileManager:
             error_data = []
 
             while resp.is_open():
-                resp.update(timeout=1)
+                resp.update(timeout=0.1)  # 优化：从1秒减少到0.1秒，提升响应速度10倍
                 if resp.peek_stdout():
                     chunk = resp.read_stdout()
                     if binary:

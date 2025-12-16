@@ -132,13 +132,75 @@ class SkillParser:
 
         return file_path
 
+    async def _flatten_extracted_dir(
+        self,
+        pod_name: str,
+        extract_dir: str
+    ) -> str:
+        """
+        处理解压后的目录结构，自动剥离单一顶层目录
+
+        如果解压后只有一个顶层目录，将其内容提升到解压目录；
+        如果有多个顶层项（文件或目录），保持原样。
+
+        Args:
+            pod_name: Pod 名称
+            extract_dir: 解压目录
+
+        Returns:
+            扁平化后的目录路径（可能与输入相同）
+        """
+        try:
+            # 列出解压目录的所有内容（包括隐藏文件，排除 . 和 ..）
+            list_cmd = ["sh", "-c", f"ls -A '{extract_dir}' 2>/dev/null || echo ''"]
+            output = await self._exec_command(pod_name, list_cmd)
+            items = [item.strip() for item in output.strip().split('\n') if item.strip()]
+
+            if not items:
+                logger.warning(f"Extract directory is empty: {extract_dir}")
+                return extract_dir
+
+            logger.info(f"Found {len(items)} top-level items in extracted package")
+
+            # 如果只有一个顶层项，检查是否为目录
+            if len(items) == 1:
+                item_name = items[0]
+                item_path = os.path.join(extract_dir, item_name)
+
+                # 检查是否为目录
+                check_dir_cmd = ["sh", "-c", f"test -d '{item_path}' && echo 'dir' || echo 'file'"]
+                result = await self._exec_command(pod_name, check_dir_cmd)
+
+                if result.strip() == 'dir':
+                    # 单一顶层目录，使用该目录作为新的根目录
+                    logger.info(f"Detected single top-level directory: {item_name}, using it as root")
+                    return item_path
+
+            # 多个顶层项或单个文件，保持原样
+            logger.info(f"Multiple top-level items or single file, keeping original structure")
+            return extract_dir
+
+        except Exception as e:
+            logger.error(f"Failed to flatten directory structure: {e}")
+            # 如果扁平化失败，返回原始目录
+            logger.warning("Directory flattening failed, using original structure")
+            return extract_dir
+
     async def _extract_package(
         self,
         pod_name: str,
         file_path: str,
         temp_dir: str
     ) -> str:
-        """解压技能包"""
+        """
+        解压技能包
+
+        支持的压缩格式：zip, tar, tar.gz, tgz, tar.bz2, rar, 7z, gz
+
+        解压后会自动扁平化目录结构：
+        - 如果解压后只有一个顶层目录，直接使用该目录
+        - 如果有多个顶层项，使用解压目录
+        """
         extract_dir = os.path.join(temp_dir, "extracted")
 
         # 创建解压目录
@@ -155,19 +217,19 @@ with zipfile.ZipFile("{file_path}", "r") as zip_ref:
             command = ["python3", "-c", python_script]
         elif file_path.endswith('.tar.gz') or file_path.endswith('.tgz'):
             command = ["tar", "-xzf", file_path, "-C", extract_dir]
+        elif file_path.endswith('.tar.bz2'):
+            command = ["tar", "-xjf", file_path, "-C", extract_dir]
         elif file_path.endswith('.tar'):
             command = ["tar", "-xf", file_path, "-C", extract_dir]
         elif file_path.endswith('.rar'):
-            # RAR 使用 python 的 rarfile 模块
-            python_script = f"""
-import rarfile
-with rarfile.RarFile("{file_path}") as rar_ref:
-    rar_ref.extractall("{extract_dir}")
-"""
-            command = ["python3", "-c", python_script]
-        elif file_path.endswith('.gz'):
-            # gz 文件解压
-            command = ["gunzip", "-c", file_path, ">", os.path.join(extract_dir, os.path.basename(file_path)[:-3])]
+            # 使用 unrar 解压 RAR 文件
+            command = ["unrar", "x", "-o+", file_path, extract_dir + "/"]
+        elif file_path.endswith('.7z'):
+            # 使用 7z 解压 7z 文件
+            command = ["7z", "x", f"-o{extract_dir}", file_path, "-y"]
+        elif file_path.endswith('.gz') and not file_path.endswith('.tar.gz'):
+            # 单独的 .gz 文件（非 .tar.gz）
+            command = ["sh", "-c", f"gunzip -c '{file_path}' > '{extract_dir}/{os.path.basename(file_path)[:-3]}'"]
         else:
             raise HTTPException(
                 status_code=400,
@@ -176,13 +238,19 @@ with rarfile.RarFile("{file_path}") as rar_ref:
 
         try:
             await self._exec_command(pod_name, command, timeout=60)
+            logger.info(f"Package extracted to: {extract_dir}")
+
+            # 扁平化目录结构
+            flattened_dir = await self._flatten_extracted_dir(pod_name, extract_dir)
+            logger.info(f"Flattened directory: {flattened_dir}")
+
+            return flattened_dir
+
         except Exception as e:
             raise HTTPException(
                 status_code=500,
                 detail=f"解压技能包失败: {str(e)}"
             )
-
-        return extract_dir
 
     async def _analyze_skill_with_happy(
         self,

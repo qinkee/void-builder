@@ -68,19 +68,6 @@ class AgentInitializer:
             version: 智能体配置版本号（用于去重）
         """
         try:
-            # 0. 如果提供了版本号，检查 Redis 缓存
-            if version is not None:
-                cache_key = f"agent_init:{pod_name}:{agent_id}:{version}"
-                cached_result = self.redis.get(cache_key)
-
-                if cached_result:
-                    logger.info(f"Task {task_id}: Agent {agent_id} version {version} already initialized. Using cache.")
-                    # 直接标记为成功
-                    self.task_manager.complete_task(task_id)
-                    return
-                else:
-                    logger.info(f"Task {task_id}: No cache found for agent {agent_id} version {version}. Proceeding with initialization.")
-
             # 更新状态为处理中
             self.task_manager.update_task_status(
                 task_id,
@@ -111,19 +98,37 @@ class AgentInitializer:
             )
 
             # 2. 下载并安装技能包
+            skills_cached = False
             if agent_data.skills:
-                self.task_manager.update_task_status(task_id, current_step="installing_skills")
-                logger.info(f"Task {task_id}: Installing {len(agent_data.skills)} skills")
+                # 检查技能包缓存
+                if version is not None:
+                    skills_cache_key = f"agent_init_skills:{pod_name}:{agent_id}:{version}"
+                    skills_cached = self.redis.get(skills_cache_key)
+                    if skills_cached:
+                        logger.info(f"Task {task_id}: Skills version {version} already installed. Skipping skill installation.")
+                        # 更新任务进度（标记为已完成，但不实际安装）
+                        for skill in agent_data.skills:
+                            self.task_manager.add_skill_installed(task_id, skill.name)
 
-                for skill in agent_data.skills:
-                    try:
-                        await self._install_skill(pod_name, str(skill.fileUrl), skill.name)
-                        self.task_manager.add_skill_installed(task_id, skill.name)
-                        logger.info(f"Task {task_id}: Skill installed: {skill.name}")
-                    except Exception as e:
-                        error_msg = f"Failed to install skill {skill.name}: {str(e)}"
-                        logger.error(error_msg)
-                        self.task_manager.add_error(task_id, error_msg)
+                # 如果没有缓存，执行安装
+                if not skills_cached:
+                    self.task_manager.update_task_status(task_id, current_step="installing_skills")
+                    logger.info(f"Task {task_id}: Installing {len(agent_data.skills)} skills")
+
+                    for skill in agent_data.skills:
+                        try:
+                            await self._install_skill(pod_name, str(skill.fileUrl), skill.name)
+                            self.task_manager.add_skill_installed(task_id, skill.name)
+                            logger.info(f"Task {task_id}: Skill installed: {skill.name}")
+                        except Exception as e:
+                            error_msg = f"Failed to install skill {skill.name}: {str(e)}"
+                            logger.error(error_msg)
+                            self.task_manager.add_error(task_id, error_msg)
+
+                    # 安装成功后写入缓存
+                    if version is not None:
+                        self.redis.setex(skills_cache_key, self.version_cache_ttl, "1")
+                        logger.info(f"Task {task_id}: Cached skills installation for version {version}")
 
             # 3. 创建 CLAUDE.md 文件
             self.task_manager.update_task_status(task_id, current_step="creating_claude_md")
@@ -139,34 +144,41 @@ class AgentInitializer:
                 self.task_manager.add_error(task_id, error_msg)
 
             # 4. 初始化 MCP 服务器
+            mcp_cached = False
             if agent_data.mcp and agent_data.mcp.enabled and agent_data.mcp.servers:
-                self.task_manager.update_task_status(task_id, current_step="configuring_mcp")
-                logger.info(f"Task {task_id}: Initializing {len(agent_data.mcp.servers)} MCP servers")
+                # 检查 MCP 缓存
+                if version is not None:
+                    mcp_cache_key = f"agent_init_mcp:{pod_name}:{agent_id}:{version}"
+                    mcp_cached = self.redis.get(mcp_cache_key)
+                    if mcp_cached:
+                        logger.info(f"Task {task_id}: MCP version {version} already configured. Skipping MCP configuration.")
+                        # 更新任务进度（标记为已完成，但不实际配置）
+                        for mcp_server in agent_data.mcp.servers:
+                            self.task_manager.add_mcp_server_initialized(task_id, mcp_server.name)
 
-                for mcp_server in agent_data.mcp.servers:
-                    try:
-                        await self._install_mcp_server(pod_name, mcp_server)
-                        self.task_manager.add_mcp_server_initialized(task_id, mcp_server.name)
-                        logger.info(f"Task {task_id}: MCP server initialized: {mcp_server.name}")
-                    except Exception as e:
-                        error_msg = f"Failed to initialize MCP server {mcp_server.name}: {str(e)}"
-                        logger.error(error_msg)
-                        self.task_manager.add_error(task_id, error_msg)
+                # 如果没有缓存，执行配置
+                if not mcp_cached:
+                    self.task_manager.update_task_status(task_id, current_step="configuring_mcp")
+                    logger.info(f"Task {task_id}: Initializing {len(agent_data.mcp.servers)} MCP servers")
+
+                    for mcp_server in agent_data.mcp.servers:
+                        try:
+                            await self._install_mcp_server(pod_name, mcp_server)
+                            self.task_manager.add_mcp_server_initialized(task_id, mcp_server.name)
+                            logger.info(f"Task {task_id}: MCP server initialized: {mcp_server.name}")
+                        except Exception as e:
+                            error_msg = f"Failed to initialize MCP server {mcp_server.name}: {str(e)}"
+                            logger.error(error_msg)
+                            self.task_manager.add_error(task_id, error_msg)
+
+                    # 配置成功后写入缓存
+                    if version is not None:
+                        self.redis.setex(mcp_cache_key, self.version_cache_ttl, "1")
+                        logger.info(f"Task {task_id}: Cached MCP configuration for version {version}")
 
             # 5. 标记任务完成
             self.task_manager.complete_task(task_id)
             logger.info(f"Task {task_id}: Agent initialization completed")
-
-            # 6. 如果提供了版本号，写入 Redis 缓存
-            if version is not None:
-                cache_key = f"agent_init:{pod_name}:{agent_id}:{version}"
-                cache_value = json.dumps({
-                    "status": "success",
-                    "completed_at": datetime.now().isoformat(),
-                    "task_id": task_id
-                }, ensure_ascii=False)
-                self.redis.setex(cache_key, self.version_cache_ttl, cache_value)
-                logger.info(f"Task {task_id}: Cached initialization result for agent {agent_id} version {version}")
 
         except Exception as e:
             error_msg = f"Agent initialization failed: {str(e)}"
@@ -236,6 +248,71 @@ class AgentInitializer:
             logger.error(f"Error parsing agent info: {e}")
             raise RuntimeError(f"Error parsing agent info: {str(e)}")
 
+    async def _flatten_extracted_dir(
+        self,
+        pod_name: str,
+        extract_dir: str,
+        target_dir: str
+    ):
+        """
+        处理解压后的目录结构，自动剥离单一顶层目录
+
+        如果解压后只有一个顶层目录，将其内容移动到目标目录；
+        如果有多个顶层项（文件或目录），直接移动所有内容到目标目录。
+
+        Args:
+            pod_name: Pod 名称
+            extract_dir: 解压临时目录
+            target_dir: 最终目标目录
+        """
+        try:
+            # 列出解压目录的所有内容（包括隐藏文件，排除 . 和 ..）
+            list_cmd = ["sh", "-c", f"ls -A '{extract_dir}' 2>/dev/null || echo ''"]
+            output = await self._exec_command(pod_name, list_cmd)
+            items = [item.strip() for item in output.strip().split('\n') if item.strip()]
+
+            if not items:
+                logger.warning(f"Extract directory is empty: {extract_dir}")
+                return
+
+            logger.info(f"Found {len(items)} top-level items in extracted package")
+
+            # 如果只有一个顶层项，检查是否为目录
+            if len(items) == 1:
+                item_name = items[0]
+                item_path = os.path.join(extract_dir, item_name)
+
+                # 检查是否为目录
+                check_dir_cmd = ["sh", "-c", f"test -d '{item_path}' && echo 'dir' || echo 'file'"]
+                result = await self._exec_command(pod_name, check_dir_cmd)
+
+                if result.strip() == 'dir':
+                    # 单一顶层目录，移动其内容到目标目录
+                    logger.info(f"Detected single top-level directory: {item_name}, flattening structure")
+
+                    # 移动目录内的所有内容（包括隐藏文件）
+                    move_cmd = ["sh", "-c",
+                        f"mv '{item_path}'/* '{target_dir}'/ 2>/dev/null || true; "
+                        f"mv '{item_path}'/.[!.]* '{target_dir}'/ 2>/dev/null || true"
+                    ]
+                    await self._exec_command(pod_name, move_cmd)
+                    logger.info(f"Flattened single top-level directory: {item_name}")
+                    return
+
+            # 多个顶层项或单个文件，直接移动所有内容
+            logger.info(f"Moving all {len(items)} items to target directory")
+            move_cmd = ["sh", "-c",
+                f"mv '{extract_dir}'/* '{target_dir}'/ 2>/dev/null || true; "
+                f"mv '{extract_dir}'/.[!.]* '{target_dir}'/ 2>/dev/null || true"
+            ]
+            await self._exec_command(pod_name, move_cmd)
+            logger.info(f"Moved all contents from extract directory")
+
+        except Exception as e:
+            logger.error(f"Failed to flatten directory structure: {e}")
+            # 不抛出异常，让解压继续，即使扁平化失败也不影响基本功能
+            logger.warning("Directory flattening failed, but extraction may still be usable")
+
     async def _install_skill(
         self,
         pod_name: str,
@@ -244,6 +321,12 @@ class AgentInitializer:
     ):
         """
         下载并安装技能包到 /root/.claude/skills/{skill_name}/ 目录
+
+        支持的压缩格式：zip, tar, tar.gz, tgz, tar.bz2, rar, 7z, gz
+
+        解压后会自动扁平化目录结构：
+        - 如果解压后只有一个顶层目录，将其内容提升到技能目录
+        - 如果有多个顶层项，直接移动所有内容到技能目录
 
         Args:
             pod_name: Pod 名称
@@ -265,17 +348,19 @@ class AgentInitializer:
                     pod_name, file_url, temp_dir
                 )
 
-                # 4. 创建技能目标目录
+                # 4. 创建临时解压目录和最终目标目录
+                extract_temp_dir = os.path.join(temp_dir, "extracted")
                 skill_target_dir = os.path.join(skills_dir, skill_name)
+                await self._exec_command(pod_name, ["mkdir", "-p", extract_temp_dir])
                 await self._exec_command(pod_name, ["mkdir", "-p", skill_target_dir])
 
-                # 5. 根据文件类型解压到目标目录
+                # 5. 根据文件类型解压到临时目录
                 if skill_file.endswith('.zip'):
                     # 使用 Python 解压 ZIP 文件
                     python_script = f"""
 import zipfile
 with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
-    zip_ref.extractall("{skill_target_dir}")
+    zip_ref.extractall("{extract_temp_dir}")
 """
                     await self._exec_command(
                         pod_name,
@@ -284,20 +369,48 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
                 elif skill_file.endswith(('.tar.gz', '.tgz')):
                     await self._exec_command(
                         pod_name,
-                        ["tar", "-xzf", skill_file, "-C", skill_target_dir]
+                        ["tar", "-xzf", skill_file, "-C", extract_temp_dir]
+                    )
+                elif skill_file.endswith('.tar.bz2'):
+                    await self._exec_command(
+                        pod_name,
+                        ["tar", "-xjf", skill_file, "-C", extract_temp_dir]
                     )
                 elif skill_file.endswith('.tar'):
                     await self._exec_command(
                         pod_name,
-                        ["tar", "-xf", skill_file, "-C", skill_target_dir]
+                        ["tar", "-xf", skill_file, "-C", extract_temp_dir]
+                    )
+                elif skill_file.endswith('.rar'):
+                    # 使用 unrar 解压 RAR 文件
+                    await self._exec_command(
+                        pod_name,
+                        ["unrar", "x", "-o+", skill_file, extract_temp_dir + "/"]
+                    )
+                elif skill_file.endswith('.7z'):
+                    # 使用 7z 解压 7z 文件
+                    await self._exec_command(
+                        pod_name,
+                        ["7z", "x", f"-o{extract_temp_dir}", skill_file, "-y"]
+                    )
+                elif skill_file.endswith('.gz') and not skill_file.endswith('.tar.gz'):
+                    # 单独的 .gz 文件（非 .tar.gz）
+                    # gunzip 会解压到当前目录，文件名去掉 .gz
+                    await self._exec_command(
+                        pod_name,
+                        ["sh", "-c", f"gunzip -c '{skill_file}' > '{extract_temp_dir}/{os.path.basename(skill_file)[:-3]}'"]
                     )
                 else:
                     raise ValueError(f"Unsupported file format: {skill_file}")
 
-                logger.info(f"Skill {skill_name} extracted to: {skill_target_dir}")
+                logger.info(f"Skill {skill_name} extracted to temporary directory: {extract_temp_dir}")
+
+                # 6. 扁平化目录结构并移动到目标目录
+                await self._flatten_extracted_dir(pod_name, extract_temp_dir, skill_target_dir)
+                logger.info(f"Skill {skill_name} installed to: {skill_target_dir}")
 
             finally:
-                # 6. 清理临时目录
+                # 7. 清理临时目录
                 await self.skill_parser._cleanup_temp_directory(pod_name, temp_dir)
 
         except Exception as e:

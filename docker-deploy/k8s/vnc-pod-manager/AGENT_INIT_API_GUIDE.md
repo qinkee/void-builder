@@ -22,7 +22,8 @@ Content-Type: application/json
 **请求体**:
 ```json
 {
-  "agent_id": "adde22521fec46599ba12832ead06b81"
+  "agent_id": "adde22521fec46599ba12832ead06b81",
+  "version": 1  // 可选的版本号，用于缓存优化
 }
 ```
 
@@ -337,11 +338,51 @@ while True:
 
 ## 注意事项
 
-1. **幂等性**: 重复调用初始化接口会创建新任务，不会检测之前的任务
-2. **并发限制**: 同一 Pod 可以同时有多个初始化任务，但不推荐
-3. **任务过期**: 任务数据在 Redis 中保存 24 小时后自动删除
-4. **超时控制**: 单个任务最长执行 10 分钟，超时将标记为失败
-5. **错误容忍**: 部分失败不会中断整个流程，会继续处理其他项目
+1. **版本缓存策略**:
+   - 提供 `version` 参数时，系统会缓存技能包和 MCP 配置的安装状态
+   - **CLAUDE.md 文件总是会被更新**，不受版本缓存影响
+   - 缓存键分别为：`agent_init_skills:{pod_name}:{agent_id}:{version}` 和 `agent_init_mcp:{pod_name}:{agent_id}:{version}`
+   - 如果版本号相同且缓存存在，会跳过技能包下载和 MCP 配置，但仍会创建/更新 CLAUDE.md
+2. **幂等性**: 重复调用初始化接口会创建新任务，不会检测之前的任务
+3. **并发限制**: 同一 Pod 可以同时有多个初始化任务，但不推荐
+4. **任务过期**: 任务数据在 Redis 中保存 24 小时后自动删除
+5. **超时控制**: 单个任务最长执行 10 分钟，超时将标记为失败
+6. **错误容忍**: 部分失败不会中断整个流程，会继续处理其他项目
+
+## 版本缓存管理
+
+### 查看缓存状态
+
+```bash
+kubectl exec -it redis-<pod-id> -n vnc-system -- redis-cli
+
+# 查看特定智能体的技能包缓存
+> GET agent_init_skills:vnc-user123:agent-id:1
+
+# 查看特定智能体的 MCP 缓存
+> GET agent_init_mcp:vnc-user123:agent-id:1
+
+# 列出所有缓存
+> KEYS agent_init_*
+```
+
+### 清除缓存
+
+```bash
+kubectl exec -it redis-<pod-id> -n vnc-system -- redis-cli
+
+# 清除特定智能体的所有缓存
+> DEL agent_init_skills:vnc-user123:agent-id:1
+> DEL agent_init_mcp:vnc-user123:agent-id:1
+
+# 清除所有智能体初始化缓存
+> KEYS agent_init_* | xargs redis-cli DEL
+```
+
+**使用场景**：
+- 技能包或 MCP 配置更新但版本号未变时，需要手动清除缓存
+- 测试时需要强制重新安装
+- 缓存数据损坏或不一致时
 
 ## 调试技巧
 
