@@ -202,6 +202,32 @@ class K8sManager:
                 }
             ),
             spec=client.V1PodSpec(
+                init_containers=[
+                    client.V1Container(
+                        name="init-skills",
+                        image=f"{settings.k8s_image_registry}/{settings.k8s_vnc_image}",
+                        command=["/bin/sh", "-c"],
+                        args=[
+                            """
+                            # Copy built-in skills to PVC if not exists
+                            if [ ! -d /root/.claude/skills/docx ]; then
+                                echo "Initializing built-in skills..."
+                                mkdir -p /root/.claude/skills
+                                cp -r /opt/built-in-skills/* /root/.claude/skills/
+                                echo "Built-in skills initialized: $(ls -la /root/.claude/skills/)"
+                            else
+                                echo "Built-in skills already exist, skipping initialization"
+                            fi
+                            """
+                        ],
+                        volume_mounts=[
+                            client.V1VolumeMount(
+                                name="user-data",
+                                mount_path="/root"
+                            )
+                        ]
+                    )
+                ],
                 containers=[
                     client.V1Container(
                         name="vnc",

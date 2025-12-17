@@ -132,6 +132,44 @@ print_info "Happy CLI version: ${HAPPY_VERSION}"
 # Return to docker context directory
 cd "${DOCKER_CONTEXT}"
 
+# Copy built-in skills to build context
+print_info "Copying built-in skills to build context..."
+SKILLS_SOURCE_DIR="/Users/david/ThinkgsProjects/shadan/skills"
+SKILLS_DEST_DIR="${DOCKER_CONTEXT}/built-in-skills"
+
+# Clean existing built-in-skills directory
+rm -rf "${SKILLS_DEST_DIR}"
+mkdir -p "${SKILLS_DEST_DIR}"
+
+# Copy document-skills (contains: docx, pdf, pptx, xlsx)
+if [ -d "${SKILLS_SOURCE_DIR}/document-skills" ]; then
+    print_info "Copying document-skills..."
+    cp -r "${SKILLS_SOURCE_DIR}/document-skills"/* "${SKILLS_DEST_DIR}/"
+else
+    print_error "document-skills directory not found at ${SKILLS_SOURCE_DIR}/document-skills"
+    exit 1
+fi
+
+# Copy im-sender skill
+if [ -d "${SKILLS_SOURCE_DIR}/im-sender" ]; then
+    print_info "Copying im-sender skill..."
+    cp -r "${SKILLS_SOURCE_DIR}/im-sender" "${SKILLS_DEST_DIR}/"
+else
+    print_warn "im-sender skill not found at ${SKILLS_SOURCE_DIR}/im-sender"
+fi
+
+# Copy skill-creator skill
+if [ -d "${SKILLS_SOURCE_DIR}/skill-creator" ]; then
+    print_info "Copying skill-creator skill..."
+    cp -r "${SKILLS_SOURCE_DIR}/skill-creator" "${SKILLS_DEST_DIR}/"
+else
+    print_warn "skill-creator skill not found at ${SKILLS_SOURCE_DIR}/skill-creator"
+fi
+
+# List copied skills
+print_info "Built-in skills ready:"
+ls -la "${SKILLS_DEST_DIR}"
+
 # Build the image with --no-cache to ensure fresh build
 print_info "Building Node Development image for linux/amd64 with --no-cache..."
 BUILD_SUCCESS=0

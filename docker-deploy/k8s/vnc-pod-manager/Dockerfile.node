@@ -72,9 +72,20 @@ RUN chmod +x /usr/local/bin/init-happy.sh /usr/local/bin/list-sessions.sh /usr/l
 RUN mkdir -p /root/.claude
 COPY CLAUDE.md /root/.claude/CLAUDE.md
 
-# Copy Office document skills to /root/.claude/skills
+# Copy built-in skills to /opt/built-in-skills (persistent location not affected by PVC mount)
+# Skills structure:
+# - docx/ (from document-skills)
+# - pdf/ (from document-skills)
+# - pptx/ (from document-skills)
+# - xlsx/ (from document-skills)
+# - im-sender/ (standalone skill)
+# - skill-creator/ (standalone skill)
+RUN mkdir -p /opt/built-in-skills
+COPY built-in-skills/ /opt/built-in-skills/
+
+# Also copy to /root/.claude/skills as default (will be used by initContainer as source)
 RUN mkdir -p /root/.claude/skills
-COPY document-skills /root/.claude/skills/
+COPY built-in-skills/ /root/.claude/skills/
 
 # Verify installations
 RUN python3 --version && \
