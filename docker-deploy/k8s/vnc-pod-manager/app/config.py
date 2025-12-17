@@ -86,3 +86,7 @@ class Settings(BaseSettings):
         case_sensitive = False
 
 settings = Settings()
+
+def get_settings() -> Settings:
+    """获取配置实例（用于依赖注入）"""
+    return settings

@@ -417,6 +417,167 @@ async def write_file(
         raise HTTPException(status_code=500, detail=f"Failed to write file: {str(e)}")
 
 
+@router.post("/{pod_name}/files/im-upload-image")
+async def im_upload_image(
+    pod_name: str,
+    file_path: str = Query(..., description="Pod内文件路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    从Pod读取图片文件并上传到IM系统
+
+    Args:
+        pod_name: Pod名称(如 vnc-166)
+        file_path: Pod内文件路径(如 /root/workspace/image.jpg)
+
+    Returns:
+        {
+            "code": 200,
+            "message": "",
+            "data": {
+                "originUrl": "https://...",
+                "thumbUrl": "https://..."
+            }
+        }
+    """
+    from app.utils.file_helpers import FileHelper
+    from app.utils.file_security import FileSecurityValidator
+    from app.core.database import get_db_manager
+    from app.config import get_settings
+    import httpx
+
+    settings = get_settings()
+
+    # 1. 验证Pod归属
+    user_id = user_info["user_id"]
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="无权访问此Pod")
+
+    # 2. 验证文件路径安全性
+    FileSecurityValidator.validate_path(file_path)
+
+    # 3. 从Pod读取文件内容
+    try:
+        file_content = pod_file_manager.read_file(pod_name, file_path)
+    except Exception as e:
+        logger.error(f"Failed to read file from pod: {e}")
+        raise HTTPException(status_code=404, detail=f"文件不存在: {str(e)}")
+
+    # 4. 获取文件名和MIME类型
+    filename = os.path.basename(file_path)
+    mime_type = FileHelper.get_mime_type(filename)
+
+    # 5. 获取用户的IM API Token
+    db_user_id = user_info.get("user_id")  # user_id 就是数据库中的 id
+    if not db_user_id:
+        raise HTTPException(status_code=401, detail="无法获取用户Token")
+
+    db_manager = get_db_manager()
+    api_token = db_manager.get_user_token_by_id(db_user_id)
+    if not api_token:
+        raise HTTPException(status_code=401, detail="用户Token无效")
+
+    # 6. 转发到IM系统
+    im_url = f"{settings.im_api_url}/image/upload"
+    headers = {"Token-Key": api_token}
+    files = {"file": (filename, file_content, mime_type)}
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(im_url, headers=headers, files=files)
+            response.raise_for_status()
+            return response.json()
+    except httpx.HTTPStatusError as e:
+        logger.error(f"IM upload failed: {e.response.status_code} - {e.response.text}")
+        raise HTTPException(
+            status_code=e.response.status_code,
+            detail=f"IM上传失败: {e.response.text}"
+        )
+    except Exception as e:
+        logger.error(f"Upload to IM failed: {e}")
+        raise HTTPException(status_code=500, detail=f"上传失败: {str(e)}")
+
+
+@router.post("/{pod_name}/files/im-upload-file")
+async def im_upload_file(
+    pod_name: str,
+    file_path: str = Query(..., description="Pod内文件路径"),
+    user_info: dict = Depends(get_current_user),
+    pod_file_manager = Depends(get_pod_file_manager)
+):
+    """
+    从Pod读取普通文件并上传到IM系统
+
+    Args:
+        pod_name: Pod名称(如 vnc-166)
+        file_path: Pod内文件路径(如 /root/workspace/document.pdf)
+
+    Returns:
+        {
+            "code": 200,
+            "message": "",
+            "data": "https://file.s3.service.thinkgs.cn/box-im/file/..."
+        }
+    """
+    from app.utils.file_helpers import FileHelper
+    from app.utils.file_security import FileSecurityValidator
+    from app.core.database import get_db_manager
+    from app.config import get_settings
+    import httpx
+
+    settings = get_settings()
+
+    # 1. 验证Pod归属
+    user_id = user_info["user_id"]
+    if not pod_name.endswith(f"-{user_id}"):
+        raise HTTPException(status_code=403, detail="无权访问此Pod")
+
+    # 2. 验证文件路径安全性
+    FileSecurityValidator.validate_path(file_path)
+
+    # 3. 从Pod读取文件内容
+    try:
+        file_content = pod_file_manager.read_file(pod_name, file_path)
+    except Exception as e:
+        logger.error(f"Failed to read file from pod: {e}")
+        raise HTTPException(status_code=404, detail=f"文件不存在: {str(e)}")
+
+    # 4. 获取文件名和MIME类型
+    filename = os.path.basename(file_path)
+    mime_type = FileHelper.get_mime_type(filename)
+
+    # 5. 获取用户的IM API Token
+    db_user_id = user_info.get("user_id")  # user_id 就是数据库中的 id
+    if not db_user_id:
+        raise HTTPException(status_code=401, detail="无法获取用户Token")
+
+    db_manager = get_db_manager()
+    api_token = db_manager.get_user_token_by_id(db_user_id)
+    if not api_token:
+        raise HTTPException(status_code=401, detail="用户Token无效")
+
+    # 6. 转发到IM系统
+    im_url = f"{settings.im_api_url}/file/upload"
+    headers = {"Token-Key": api_token}
+    files = {"file": (filename, file_content, mime_type)}
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(im_url, headers=headers, files=files)
+            response.raise_for_status()
+            return response.json()
+    except httpx.HTTPStatusError as e:
+        logger.error(f"IM upload failed: {e.response.status_code} - {e.response.text}")
+        raise HTTPException(
+            status_code=e.response.status_code,
+            detail=f"IM上传失败: {e.response.text}"
+        )
+    except Exception as e:
+        logger.error(f"Upload to IM failed: {e}")
+        raise HTTPException(status_code=500, detail=f"上传失败: {str(e)}")
+
+
 # Dependency injection functions
 def get_current_user():
     """获取当前用户（从 main.py 导入）"""
