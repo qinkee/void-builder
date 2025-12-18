@@ -103,13 +103,13 @@ class FileSecurityValidator:
         return True
 
     @classmethod
-    def check_file_size(cls, size: int, max_size: int = 100 * 1024 * 1024) -> bool:
+    def check_file_size(cls, size: int, max_size: int = 500 * 1024 * 1024) -> bool:
         """
         检查文件大小限制
 
         Args:
             size: 文件大小（字节）
-            max_size: 最大允许大小（默认 100MB）
+            max_size: 最大允许大小（默认 500MB）
 
         Returns:
             是否在限制内
