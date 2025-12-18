@@ -42,10 +42,10 @@ spec:
         resources:
           requests:
             cpu: 200m          # 从100m增加，提供更多CPU资源
-            memory: 512Mi      # 从256Mi增加，避免OOM
+            memory: 1Gi        # 增加到1GB，支持大文件处理
           limits:
             cpu: 1000m         # 从500m增加，处理突发负载
-            memory: 1Gi        # 从512Mi增加，提高稳定性
+            memory: 2Gi        # 增加到2GB，支持144MB+大文件处理
         livenessProbe:
           httpGet:
             path: /health

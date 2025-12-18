@@ -484,7 +484,8 @@ async def im_upload_image(
     files = {"file": (filename, file_content, mime_type)}
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        # 使用更长的超时时间以支持大文件上传 (300秒 = 5分钟)
+        async with httpx.AsyncClient(timeout=300.0) as client:
             response = await client.post(im_url, headers=headers, files=files)
             response.raise_for_status()
             return response.json()
@@ -494,6 +495,9 @@ async def im_upload_image(
             status_code=e.response.status_code,
             detail=f"IM上传失败: {e.response.text}"
         )
+    except httpx.TimeoutException as e:
+        logger.error(f"IM upload timeout: {e}")
+        raise HTTPException(status_code=504, detail=f"上传超时: 文件过大或网络较慢")
     except Exception as e:
         logger.error(f"Upload to IM failed: {e}")
         raise HTTPException(status_code=500, detail=f"上传失败: {str(e)}")
@@ -563,7 +567,8 @@ async def im_upload_file(
     files = {"file": (filename, file_content, mime_type)}
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        # 使用更长的超时时间以支持大文件上传 (300秒 = 5分钟)
+        async with httpx.AsyncClient(timeout=300.0) as client:
             response = await client.post(im_url, headers=headers, files=files)
             response.raise_for_status()
             return response.json()
@@ -573,6 +578,9 @@ async def im_upload_file(
             status_code=e.response.status_code,
             detail=f"IM上传失败: {e.response.text}"
         )
+    except httpx.TimeoutException as e:
+        logger.error(f"IM upload timeout: {e}")
+        raise HTTPException(status_code=504, detail=f"上传超时: 文件过大或网络较慢")
     except Exception as e:
         logger.error(f"Upload to IM failed: {e}")
         raise HTTPException(status_code=500, detail=f"上传失败: {str(e)}")

@@ -100,9 +100,15 @@ class PodFileManager:
             # 先检查文件大小
             stat_output = self._exec_command(pod_name, ['stat', '-c', '%s', file_path])
             file_size = int(stat_output.strip())
+            file_size_mb = file_size / (1024 * 1024)
 
-            # 使用 base64 编码方式读取文件，避免二进制数据传输问题
-            # base64 编码后是纯 ASCII 字符，可以安全地通过 K8s stream 传输
+            # 对于大文件（>10MB），使用tar方式下载，速度更快且不易超时
+            if file_size > 10 * 1024 * 1024:
+                logger.info(f"Using tar method to download large file: {file_size_mb:.2f} MB from {file_path}")
+                return self._download_tar(pod_name, file_path)
+
+            # 小文件使用 base64 编码方式读取
+            logger.info(f"Using base64 method to download small file: {file_size_mb:.2f} MB from {file_path}")
             command = ['sh', '-c', f'base64 < "{file_path}"']
             base64_output = self._exec_command(pod_name, command, binary=False)
 
@@ -548,4 +554,96 @@ class PodFileManager:
 
         except Exception as e:
             logger.error(f"Failed to upload file via tar: {e}", exc_info=True)
+            raise
+
+    def _download_tar(self, pod_name: str, file_path: str) -> bytes:
+        """
+        使用 tar 方式下载文件（适合大文件，避免超时）
+
+        Args:
+            pod_name: Pod 名称
+            file_path: 文件路径
+
+        Returns:
+            文件内容（字节）
+        """
+        try:
+            # 获取文件名和目录
+            file_name = os.path.basename(file_path)
+            dir_path = os.path.dirname(file_path)
+
+            # 使用 tar 打包并输出到 stdout
+            # -c: 创建归档  -f -: 输出到stdout  -C: 切换到目录
+            command = ['tar', '-cf', '-', '-C', dir_path, file_name]
+
+            logger.info(f"Starting tar download from pod {pod_name}: {file_path}")
+
+            # 执行命令并读取 tar 数据
+            resp = stream(
+                self.v1.connect_get_namespaced_pod_exec,
+                pod_name,
+                self.namespace,
+                command=command,
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                _preload_content=False
+            )
+
+            # 分块读取 tar 数据
+            tar_chunks = []
+            error_chunks = []
+            total_read = 0
+
+            while resp.is_open():
+                resp.update(timeout=0.1)
+                if resp.peek_stdout():
+                    chunk = resp.read_stdout()
+                    # K8s stream 返回的是字节数据，直接使用
+                    if isinstance(chunk, str):
+                        # 如果是字符串，转换为字节（使用UTF-8，因为tar是二进制数据）
+                        chunk = chunk.encode('utf-8', errors='surrogateescape')
+                    tar_chunks.append(chunk)
+                    total_read += len(chunk)
+
+                    # 每读取 10MB 记录一次进度
+                    if total_read % (10 * 1024 * 1024) < 1024 * 1024:
+                        logger.debug(f"Tar download progress: {total_read / (1024 * 1024):.2f} MB")
+
+                if resp.peek_stderr():
+                    error_chunk = resp.read_stderr()
+                    error_chunks.append(error_chunk if isinstance(error_chunk, str) else error_chunk.decode('utf-8'))
+
+            # 关闭连接
+            resp.close()
+
+            # 检查错误输出
+            stderr_output = ''.join(error_chunks)
+            if stderr_output:
+                logger.warning(f"Tar download stderr: {stderr_output}")
+                if not tar_chunks:
+                    raise Exception(f"Tar command failed: {stderr_output}")
+
+            logger.info(f"Tar data read: {total_read / (1024 * 1024):.2f} MB")
+
+            # 合并所有块
+            tar_data = b''.join(tar_chunks)
+
+            # 解压 tar 包提取文件内容
+            tar_buffer = io.BytesIO(tar_data)
+            with tarfile.open(fileobj=tar_buffer, mode='r') as tar:
+                # 提取指定文件
+                member = tar.getmember(file_name)
+                file_obj = tar.extractfile(member)
+                if file_obj is None:
+                    raise Exception(f"Failed to extract file {file_name} from tar")
+                file_content = file_obj.read()
+
+            logger.info(f"Tar download completed successfully: {file_path}, size: {len(file_content) / (1024 * 1024):.2f} MB")
+
+            return file_content
+
+        except Exception as e:
+            logger.error(f"Failed to download file via tar: {e}", exc_info=True)
             raise
