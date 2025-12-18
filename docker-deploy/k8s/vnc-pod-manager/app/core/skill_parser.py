@@ -11,7 +11,7 @@ import json
 import asyncio
 import logging
 import requests
-from typing import Dict, Optional
+from typing import Dict, Optional, List
 from kubernetes.stream import stream
 from fastapi import HTTPException
 
@@ -81,6 +81,91 @@ class SkillParser:
 
         finally:
             # 5. 清理临时文件
+            if temp_dir:
+                try:
+                    await self._cleanup_temp_directory(pod_name, temp_dir)
+                    logger.info(f"Cleaned up temp directory: {temp_dir}")
+                except Exception as e:
+                    logger.warning(f"Failed to cleanup temp directory: {e}")
+
+    async def parse_skill_package_multi(
+        self,
+        pod_name: str,
+        file_url: str,
+        timeout: int = 300
+    ) -> List[Dict[str, str]]:
+        """
+        解析技能包（支持多技能）
+
+        Args:
+            pod_name: Pod 名称
+            file_url: 技能包文件URL
+            timeout: 超时时间（秒）
+
+        Returns:
+            技能列表: [{"name": "skill1", "description": "..."}, ...]
+        """
+        temp_dir = None
+
+        try:
+            # 1. 在 Pod 中创建临时目录
+            temp_dir = await self._create_temp_directory(pod_name)
+            logger.info(f"Created temp directory in pod {pod_name}: {temp_dir}")
+
+            # 2. 下载技能包到 Pod
+            skill_file_path = await self._download_file_to_pod(
+                pod_name, file_url, temp_dir
+            )
+            logger.info(f"Downloaded skill package to: {skill_file_path}")
+
+            # 3. 解压技能包
+            extract_dir = await self._extract_package(pod_name, skill_file_path, temp_dir)
+            logger.info(f"Extracted skill package to: {extract_dir}")
+
+            # 4. 递归查找所有 SKILL.md 文件
+            skill_dirs = await self._find_all_skill_dirs(pod_name, extract_dir)
+            logger.info(f"Found {len(skill_dirs)} skill directories: {skill_dirs}")
+
+            if not skill_dirs:
+                raise ValueError("No SKILL.md found in the package")
+
+            # 5. 并行分析所有技能
+            logger.info(f"Starting parallel analysis of {len(skill_dirs)} skills")
+
+            # 创建并行任务
+            tasks = [
+                self._analyze_skill_with_claude(pod_name, skill_dir, timeout)
+                for skill_dir in skill_dirs
+            ]
+
+            # 并行执行所有技能分析
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+
+            # 处理结果
+            skills = []
+            for i, result in enumerate(results):
+                if isinstance(result, Exception):
+                    logger.error(f"Failed to analyze skill in {skill_dirs[i]}: {result}")
+                    # 使用目录名作为fallback
+                    skills.append({
+                        "name": os.path.basename(skill_dirs[i]),
+                        "description": f"分析失败: {str(result)}"
+                    })
+                else:
+                    skills.append(result)
+                    logger.info(f"Analyzed skill {i+1}/{len(skill_dirs)}: {result['name']}")
+
+            if not skills:
+                raise ValueError("Failed to analyze any skill")
+
+            return skills
+
+        except Exception as e:
+            logger.error(f"Failed to parse skill package: {e}")
+            raise HTTPException(status_code=500, detail=f"技能包解析失败: {str(e)}")
+
+        finally:
+            # 6. 清理临时文件
             if temp_dir:
                 try:
                     await self._cleanup_temp_directory(pod_name, temp_dir)
@@ -240,6 +325,10 @@ with zipfile.ZipFile("{file_path}", "r") as zip_ref:
             await self._exec_command(pod_name, command, timeout=60)
             logger.info(f"Package extracted to: {extract_dir}")
 
+            # 修复 Windows 路径分隔符（反斜杠转正斜杠）
+            await self._fix_windows_paths(pod_name, extract_dir)
+            logger.info(f"Fixed Windows paths in: {extract_dir}")
+
             # 扁平化目录结构
             flattened_dir = await self._flatten_extracted_dir(pod_name, extract_dir)
             logger.info(f"Flattened directory: {flattened_dir}")
@@ -252,40 +341,79 @@ with zipfile.ZipFile("{file_path}", "r") as zip_ref:
                 detail=f"解压技能包失败: {str(e)}"
             )
 
-    async def _analyze_skill_with_happy(
+    async def _fix_windows_paths(
+        self,
+        pod_name: str,
+        extract_dir: str
+    ):
+        """
+        修复 Windows 路径分隔符问题
+
+        将包含反斜杠的文件名转换为正确的目录结构
+        例如: code-review\SKILL.md -> code-review/SKILL.md
+        """
+        try:
+            # 使用 Python 脚本在 Pod 中处理，避免 shell 转义问题
+            python_script = f"""
+import os
+import shutil
+
+extract_dir = "{extract_dir}"
+
+# 遍历所有文件
+for root, dirs, files in os.walk(extract_dir):
+    for filename in files:
+        if '\\\\' in filename:
+            # 文件名包含反斜杠
+            old_path = os.path.join(root, filename)
+
+            # 将反斜杠分割成目录和文件
+            parts = filename.split('\\\\')
+
+            if len(parts) > 1:
+                # 创建目标目录结构
+                target_dir = os.path.join(root, *parts[:-1])
+                os.makedirs(target_dir, exist_ok=True)
+
+                # 移动文件到新位置
+                target_file = os.path.join(target_dir, parts[-1])
+                shutil.move(old_path, target_file)
+
+                print(f"Fixed: {{filename}} -> {{'/'.join(parts)}}")
+"""
+
+            # 执行 Python 脚本
+            command = ["python3", "-c", python_script]
+            output = await self._exec_command(pod_name, command, timeout=30)
+
+            if output.strip():
+                logger.info(f"Fixed Windows paths: {output.strip()}")
+            else:
+                logger.info("No Windows-style paths found")
+
+        except Exception as e:
+            logger.warning(f"Failed to fix Windows paths: {e}")
+            # 不抛出异常，让后续流程继续
+
+    async def _analyze_skill_with_claude(
         self,
         pod_name: str,
         skill_dir: str,
         timeout: int
     ) -> Dict[str, str]:
-        """使用 Happy CLI 分析技能"""
-        # 构造 Happy CLI 命令 - 让Claude读取SKILL.md并提取name和description
-        # 关闭全域感知和联网搜索，只关注当前目录
-        prompt = """关闭全域感知，关闭联网搜索。
+        """使用 Claude CLI 快速分析技能"""
+        # 优化的提示词 - 直接、精准、快速
+        prompt = """Read SKILL.md in current directory and extract YAML frontmatter. Output ONLY valid JSON: {"name": "...", "description": "..."}. If description is English, translate to Chinese. No explanations."""
 
-请检查当前目录中的SKILL.md文件，提取YAML frontmatter中的name和description字段。
-
-技能包结构说明：
-- 必须包含SKILL.md文件
-- SKILL.md文件开头有YAML frontmatter（用---包围）
-- frontmatter中包含name（技能名称）和description（技能描述）字段
-
-请按以下步骤操作：
-1. 查找SKILL.md文件（可能在当前目录或子目录中）
-2. 读取SKILL.md文件内容
-3. 解析YAML frontmatter，提取name和description字段
-4. 返回JSON格式: {"name": "技能名称", "description": "技能描述（中文翻译）"}
-
-注意：description如果是英文，请翻译成中文。"""
-
+        # 使用 --print 模式，只读操作不需要权限确认
         command = [
             "sh", "-c",
-            f"cd {skill_dir} && happy --print '{prompt}'"
+            f"cd {skill_dir} && claude --print '{prompt}'"
         ]
 
         try:
             result = await self._exec_command(pod_name, command, timeout=timeout)
-            logger.info(f"Happy CLI output: {result}")
+            logger.info(f"Claude CLI output: {result[:200]}...")  # 只记录前200字符
 
             # 尝试从输出中提取 JSON
             skill_info = self._extract_json_from_output(result)
@@ -303,7 +431,7 @@ with zipfile.ZipFile("{file_path}", "r") as zip_ref:
             }
 
         except Exception as e:
-            logger.error(f"Failed to analyze skill with Happy CLI: {e}")
+            logger.error(f"Failed to analyze skill with Claude CLI: {e}")
             # 返回默认值而不是抛出异常
             return {
                 "name": os.path.basename(skill_dir),
@@ -325,6 +453,65 @@ with zipfile.ZipFile("{file_path}", "r") as zip_ref:
             logger.warning(f"Failed to extract JSON from output: {e}")
 
         return None
+
+    async def _find_all_skill_dirs(
+        self,
+        pod_name: str,
+        root_dir: str
+    ) -> List[str]:
+        """
+        递归查找所有包含 SKILL.md 的目录
+
+        Args:
+            pod_name: Pod 名称
+            root_dir: 根目录路径
+
+        Returns:
+            目录路径列表
+        """
+        # 首先列出目录内容以便调试
+        try:
+            ls_output = await self._exec_command(pod_name, ["ls", "-la", root_dir], timeout=10)
+            logger.info(f"Directory contents of {root_dir}:\n{ls_output}")
+        except Exception as e:
+            logger.warning(f"Failed to list directory: {e}")
+
+        # 查找所有 .md 文件以便调试
+        try:
+            all_md_cmd = ["find", root_dir, "-name", "*.md", "-type", "f"]
+            all_md_output = await self._exec_command(pod_name, all_md_cmd, timeout=30)
+            logger.info(f"All .md files found:\n{all_md_output}")
+        except Exception as e:
+            logger.warning(f"Failed to find .md files: {e}")
+
+        # 查找 SKILL.md（大小写不敏感）
+        command = [
+            "find", root_dir,
+            "-iname", "SKILL.md",  # 使用 -iname 忽略大小写
+            "-type", "f"
+        ]
+
+        try:
+            output = await self._exec_command(pod_name, command, timeout=30)
+            logger.info(f"Find SKILL.md output: {output}")
+
+            skill_files = [
+                line.strip()
+                for line in output.strip().split('\n')
+                if line.strip()
+            ]
+
+            logger.info(f"Parsed skill files: {skill_files}")
+
+            # 提取目录路径
+            skill_dirs = [os.path.dirname(f) for f in skill_files]
+
+            logger.info(f"Skill directories: {skill_dirs}")
+
+            return skill_dirs
+        except Exception as e:
+            logger.error(f"Failed to find SKILL.md files: {e}")
+            return []
 
     async def _cleanup_temp_directory(self, pod_name: str, temp_dir: str):
         """清理临时目录"""

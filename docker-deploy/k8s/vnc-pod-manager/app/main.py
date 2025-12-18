@@ -944,6 +944,7 @@ async def get_metrics():
 app.include_router(files.router, prefix="/api/v1")
 app.include_router(office.router, prefix="/api/v1")
 app.include_router(skills.router, prefix="/api/v1")
+app.include_router(skills.tasks_router, prefix="/api/v1")  # 任务查询独立路由
 app.include_router(agents.router, prefix="/api/v1")
 app.include_router(chats.router, prefix="/api/v1/chats", tags=["聊天符号链接"])
 

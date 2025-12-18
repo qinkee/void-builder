@@ -13,6 +13,7 @@ from app.dependencies import get_current_user, get_skill_parser
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/pods", tags=["skills"])
+tasks_router = APIRouter(prefix="/tasks", tags=["skills"])  # 任务查询独立路由
 
 # Redis key 过期时间：3天（秒）
 SKILL_REDIS_TTL = 259200
@@ -40,6 +41,16 @@ class SkillInfo(BaseModel):
     name: str  # 技能名称
     description: str  # 技能描述（中文）
     status: str  # 状态: PARSING, COMPLETED, FAILED
+    error_message: Optional[str] = None  # 错误信息（如果失败）
+    created_at: str  # 创建时间
+
+
+class SkillParseResponse(BaseModel):
+    """技能解析响应（支持多技能）"""
+    task_id: str  # 解析任务ID
+    skills: list[SkillInfo]  # 技能列表
+    status: str  # 状态: PARSING, COMPLETED, FAILED
+    total_count: int  # 总技能数
     error_message: Optional[str] = None  # 错误信息（如果失败）
     created_at: str  # 创建时间
 
@@ -96,9 +107,28 @@ def list_user_skills_from_redis(user_id: str) -> list:
     return skills
 
 
+def save_task_to_redis(task_id: str, task_info: dict):
+    """保存任务信息到Redis"""
+    redis = get_redis_client()
+    key = f"skill_parse_task:{task_id}"
+    redis.setex(key, SKILL_REDIS_TTL, json.dumps(task_info))
+    logger.debug(f"Saved task to Redis: {task_id}")
+
+
+def get_task_from_redis(task_id: str) -> Optional[dict]:
+    """从Redis获取任务信息"""
+    redis = get_redis_client()
+    key = f"skill_parse_task:{task_id}"
+    data = redis.get(key)
+    if data:
+        logger.debug(f"Retrieved task from Redis: {task_id}")
+        return json.loads(data)
+    return None
+
+
 # ===== API 端点 =====
 
-@router.post("/{pod_name}/skills/parse", response_model=SkillInfo)
+@router.post("/{pod_name}/skills/parse", response_model=SkillParseResponse)
 async def parse_skill(
     pod_name: str,
     request: SkillParseRequest,
@@ -107,13 +137,13 @@ async def parse_skill(
     skill_parser = Depends(get_skill_parser)
 ):
     """
-    解析技能包（异步）
+    解析技能包（异步，支持多技能）
 
     - **pod_name**: Pod 名称
     - **file_url**: 技能包文件URL（zip, rar, tar.gz等格式）
     - **timeout**: 超时时间（秒），默认300秒
 
-    返回技能ID，可以通过 GET /pods/{pod_name}/skills/{skill_id} 查询解析状态
+    返回任务ID和初始状态，可以通过 GET /skills/tasks/{task_id} 查询解析进度
     """
     user_id = user_info["user_id"]
 
@@ -121,59 +151,88 @@ async def parse_skill(
     if not pod_name.endswith(f"-{user_id}"):
         raise HTTPException(status_code=403, detail="Not authorized to access this pod")
 
-    # 生成技能ID
-    skill_id = f"skill_{user_id}_{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    # 生成任务ID
+    task_id = f"task_{user_id}_{datetime.now().strftime('%Y%m%d%H%M%S')}"
 
-    # 初始化技能状态
-    skill_info = {
-        "skill_id": skill_id,
-        "name": "技能解析中...",
-        "description": str(request.file_url),
+    # 初始化任务状态
+    task_info = {
+        "task_id": task_id,
+        "skills": [],
         "status": "PARSING",
+        "total_count": 0,
         "error_message": None,
         "created_at": datetime.now().isoformat()
     }
 
     # 保存到Redis
-    save_skill_to_redis(skill_id, skill_info)
+    save_task_to_redis(task_id, task_info)
 
     # 后台任务：解析技能包
     async def parse_skill_task():
         try:
-            logger.info(f"[SkillParse] Starting task for {skill_id}, pod: {pod_name}, file_url: {request.file_url}")
+            logger.info(f"[SkillParse] Starting task {task_id}, pod: {pod_name}, file_url: {request.file_url}")
 
-            # 调用技能解析器
-            result = await skill_parser.parse_skill_package(
+            # 调用多技能解析器
+            results = await skill_parser.parse_skill_package_multi(
                 pod_name=pod_name,
                 file_url=str(request.file_url),
                 timeout=request.timeout
             )
 
-            # 从Redis获取当前状态并更新
-            current_info = get_skill_from_redis(skill_id)
-            if current_info:
-                current_info["name"] = result["name"]
-                current_info["description"] = result["description"]
-                current_info["status"] = "COMPLETED"
-                save_skill_to_redis(skill_id, current_info)
+            logger.info(f"[SkillParse] Found {len(results)} skills in package")
 
-            logger.info(f"[SkillParse] Completed: {skill_id}, name: {result['name']}")
+            # 为每个技能生成独立的 skill_id 和 SkillInfo
+            skill_infos = []
+            timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
+
+            for idx, result in enumerate(results):
+                skill_id = f"skill_{user_id}_{timestamp}_{idx}"
+                skill_info = {
+                    "skill_id": skill_id,
+                    "name": result["name"],
+                    "description": result["description"],
+                    "status": "COMPLETED",
+                    "error_message": None,
+                    "created_at": datetime.now().isoformat()
+                }
+                skill_infos.append(skill_info)
+
+                # 同时保存单个技能记录（供旧接口兼容）
+                save_skill_to_redis(skill_id, skill_info)
+                logger.info(f"[SkillParse] Parsed skill {idx+1}/{len(results)}: {result['name']}")
+
+            # 更新任务状态为完成
+            task_info_updated = {
+                "task_id": task_id,
+                "skills": skill_infos,
+                "status": "COMPLETED",
+                "total_count": len(skill_infos),
+                "error_message": None,
+                "created_at": task_info["created_at"]
+            }
+            save_task_to_redis(task_id, task_info_updated)
+
+            logger.info(f"[SkillParse] Completed task {task_id}: {len(skill_infos)} skills parsed")
 
         except Exception as e:
             error_msg = f"{type(e).__name__}: {str(e)}"
-            logger.error(f"[SkillParse] Failed for {skill_id}: {error_msg}", exc_info=True)
+            logger.error(f"[SkillParse] Failed task {task_id}: {error_msg}", exc_info=True)
 
-            # 更新为失败状态
-            current_info = get_skill_from_redis(skill_id)
-            if current_info:
-                current_info["status"] = "FAILED"
-                current_info["error_message"] = error_msg
-                save_skill_to_redis(skill_id, current_info)
+            # 更新任务状态为失败
+            task_info_failed = {
+                "task_id": task_id,
+                "skills": [],
+                "status": "FAILED",
+                "total_count": 0,
+                "error_message": error_msg,
+                "created_at": task_info["created_at"]
+            }
+            save_task_to_redis(task_id, task_info_failed)
 
     # 添加后台任务
     background_tasks.add_task(parse_skill_task)
 
-    return SkillInfo(**skill_info)
+    return SkillParseResponse(**task_info)
 
 
 @router.get("/{pod_name}/skills/{skill_id}", response_model=SkillInfo)
@@ -265,3 +324,27 @@ async def list_skills(
         "skills": skills,
         "count": len(skills)
     }
+
+
+@tasks_router.get("/{task_id}", response_model=SkillParseResponse)
+async def get_parse_task(
+    task_id: str,
+    user_info: dict = Depends(get_current_user)
+):
+    """
+    查询技能解析任务状态
+
+    - **task_id**: 任务ID
+    """
+    user_id = user_info["user_id"]
+
+    # 验证任务所有权（任务ID中包含用户ID）
+    if not task_id.startswith(f"task_{user_id}_"):
+        raise HTTPException(status_code=403, detail="无权访问此任务")
+
+    # 从Redis获取任务信息
+    task_info = get_task_from_redis(task_id)
+    if not task_info:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    return SkillParseResponse(**task_info)
