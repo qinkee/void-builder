@@ -42,6 +42,7 @@ class SkillInfo(BaseModel):
     description: str  # 技能描述（中文）
     status: str  # 状态: PARSING, COMPLETED, FAILED
     error_message: Optional[str] = None  # 错误信息（如果失败）
+    file_url: Optional[str] = None  # 技能包文件URL
     created_at: str  # 创建时间
 
 
@@ -193,6 +194,7 @@ async def parse_skill(
                     "description": result["description"],
                     "status": "COMPLETED",
                     "error_message": None,
+                    "file_url": str(request.file_url),  # 添加技能包文件URL
                     "created_at": datetime.now().isoformat()
                 }
                 skill_infos.append(skill_info)
