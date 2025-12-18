@@ -115,13 +115,25 @@ class AgentInitializer:
                     self.task_manager.update_task_status(task_id, current_step="installing_skills")
                     logger.info(f"Task {task_id}: Installing {len(agent_data.skills)} skills")
 
+                    # 按 fileUrl 分组技能（去重）
+                    from collections import defaultdict
+                    file_url_to_skills = defaultdict(list)
                     for skill in agent_data.skills:
+                        file_url_to_skills[str(skill.fileUrl)].append(skill)
+
+                    logger.info(f"Task {task_id}: Found {len(file_url_to_skills)} unique file URLs for {len(agent_data.skills)} skills")
+
+                    # 按 fileUrl 安装技能包
+                    for file_url, skills in file_url_to_skills.items():
+                        skill_names = [skill.name for skill in skills]
                         try:
-                            await self._install_skill(pod_name, str(skill.fileUrl), skill.name)
-                            self.task_manager.add_skill_installed(task_id, skill.name)
-                            logger.info(f"Task {task_id}: Skill installed: {skill.name}")
+                            await self._install_skills_from_package(pod_name, file_url, skill_names)
+                            # 更新任务进度
+                            for skill in skills:
+                                self.task_manager.add_skill_installed(task_id, skill.name)
+                                logger.info(f"Task {task_id}: Skill installed: {skill.name}")
                         except Exception as e:
-                            error_msg = f"Failed to install skill {skill.name}: {str(e)}"
+                            error_msg = f"Failed to install skills from {file_url}: {str(e)}"
                             logger.error(error_msg)
                             self.task_manager.add_error(task_id, error_msg)
 
@@ -313,25 +325,81 @@ class AgentInitializer:
             # 不抛出异常，让解压继续，即使扁平化失败也不影响基本功能
             logger.warning("Directory flattening failed, but extraction may still be usable")
 
-    async def _install_skill(
+    async def _copy_skill_directories(
+        self,
+        pod_name: str,
+        source_dir: str,
+        skill_names: List[str]
+    ):
+        """
+        从源目录复制指定的技能目录到 /root/.claude/skills/
+
+        只复制名称在 skill_names 列表中的目录，其他目录被跳过
+
+        Args:
+            pod_name: Pod 名称
+            source_dir: 源目录（扁平化后的临时目录）
+            skill_names: 需要安装的技能名称列表
+        """
+        skills_dir = "/root/.claude/skills"
+
+        try:
+            # 列出源目录的所有顶层项（包括隐藏文件，排除 . 和 ..）
+            list_cmd = ["sh", "-c", f"ls -A '{source_dir}' 2>/dev/null || echo ''"]
+            output = await self._exec_command(pod_name, list_cmd)
+            items = [item.strip() for item in output.strip().split('\n') if item.strip()]
+
+            if not items:
+                logger.warning(f"Source directory is empty: {source_dir}")
+                return
+
+            logger.info(f"Found {len(items)} items in source directory, filtering for {len(skill_names)} configured skills")
+
+            # 筛选并复制在 skill_names 中的项
+            copied_count = 0
+            skipped_count = 0
+
+            for item_name in items:
+                if item_name in skill_names:
+                    source_path = os.path.join(source_dir, item_name)
+                    target_path = os.path.join(skills_dir, item_name)
+
+                    # 如果目标已存在，先删除（覆盖安装）
+                    await self._exec_command(pod_name, ["rm", "-rf", target_path])
+
+                    # 复制目录或文件
+                    cp_cmd = ["cp", "-r", source_path, target_path]
+                    await self._exec_command(pod_name, cp_cmd)
+
+                    logger.info(f"✓ Installed skill: '{item_name}' -> {target_path}")
+                    copied_count += 1
+                else:
+                    logger.info(f"✗ Skipped item: '{item_name}' (not in configured skills)")
+                    skipped_count += 1
+
+            logger.info(f"Skill installation summary: {copied_count} installed, {skipped_count} skipped")
+
+        except Exception as e:
+            logger.error(f"Failed to copy skill directories: {e}")
+            raise
+
+    async def _install_skills_from_package(
         self,
         pod_name: str,
         file_url: str,
-        skill_name: str
+        skill_names: List[str]
     ):
         """
-        下载并安装技能包到 /root/.claude/skills/{skill_name}/ 目录
+        下载并安装技能包到 /root/.claude/skills/ 目录，只安装指定的技能
 
         支持的压缩格式：zip, tar, tar.gz, tgz, tar.bz2, rar, 7z, gz
 
-        解压后会自动扁平化目录结构：
-        - 如果解压后只有一个顶层目录，将其内容提升到技能目录
-        - 如果有多个顶层项，直接移动所有内容到技能目录
+        解压后会自动扁平化目录结构，然后只复制配置中指定的技能目录
 
         Args:
             pod_name: Pod 名称
             file_url: 技能包文件 URL
-            skill_name: 技能名称
+            skill_names: 需要安装的技能名称列表（按目录名称精确匹配）
         """
         skills_dir = "/root/.claude/skills"
 
@@ -348,11 +416,11 @@ class AgentInitializer:
                     pod_name, file_url, temp_dir
                 )
 
-                # 4. 创建临时解压目录和最终目标目录
+                # 4. 创建临时解压目录和扁平化目标目录
                 extract_temp_dir = os.path.join(temp_dir, "extracted")
-                skill_target_dir = os.path.join(skills_dir, skill_name)
+                flatten_temp_dir = os.path.join(temp_dir, "flattened")
                 await self._exec_command(pod_name, ["mkdir", "-p", extract_temp_dir])
-                await self._exec_command(pod_name, ["mkdir", "-p", skill_target_dir])
+                await self._exec_command(pod_name, ["mkdir", "-p", flatten_temp_dir])
 
                 # 5. 根据文件类型解压到临时目录
                 if skill_file.endswith('.zip'):
@@ -403,18 +471,22 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
                 else:
                     raise ValueError(f"Unsupported file format: {skill_file}")
 
-                logger.info(f"Skill {skill_name} extracted to temporary directory: {extract_temp_dir}")
+                logger.info(f"Package extracted to temporary directory: {extract_temp_dir}")
 
-                # 6. 扁平化目录结构并移动到目标目录
-                await self._flatten_extracted_dir(pod_name, extract_temp_dir, skill_target_dir)
-                logger.info(f"Skill {skill_name} installed to: {skill_target_dir}")
+                # 6. 扁平化目录结构（到另一个临时目录）
+                await self._flatten_extracted_dir(pod_name, extract_temp_dir, flatten_temp_dir)
+                logger.info(f"Directory structure flattened to: {flatten_temp_dir}")
+
+                # 7. 只复制指定的技能目录到目标位置
+                await self._copy_skill_directories(pod_name, flatten_temp_dir, skill_names)
+                logger.info(f"Skills {skill_names} installed from package: {file_url}")
 
             finally:
-                # 7. 清理临时目录
+                # 8. 清理临时目录
                 await self.skill_parser._cleanup_temp_directory(pod_name, temp_dir)
 
         except Exception as e:
-            logger.error(f"Failed to install skill {skill_name}: {e}")
+            logger.error(f"Failed to install skills {skill_names} from {file_url}: {e}")
             raise
 
     async def _create_claude_md(
