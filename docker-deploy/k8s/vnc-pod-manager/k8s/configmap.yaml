@@ -45,8 +45,8 @@ data:
 
   # OnlyOffice settings
   ONLYOFFICE_URL: "http://onlyoffice.vnc-system.svc.cluster.local:9980"
-  ONLYOFFICE_PUBLIC_URL: "http://vnc.service.thinkgs.cn:30980"
-  API_BASE_URL: "http://vnc-manager-api-service.vnc-system.svc.cluster.local:8000"
+  ONLYOFFICE_PUBLIC_URL: "https://onlyoffice.vnc.service.thinkgs.cn"
+  API_BASE_URL: "http://vnc-manager-api-service.vnc-system.svc.cluster.local"
 
   # Monitoring
   ENABLE_METRICS: "true"
