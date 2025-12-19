@@ -556,6 +556,122 @@ class PodFileManager:
             logger.error(f"Failed to upload file via tar: {e}", exc_info=True)
             raise
 
+    def read_file_stream(self, pod_name: str, file_path: str):
+        """
+        流式读取文件（生成器，使用base64编码避免二进制数据损坏）
+
+        Args:
+            pod_name: Pod 名称
+            file_path: 文件路径
+
+        Yields:
+            文件内容块（字节）
+        """
+        # 安全验证
+        FileSecurityValidator.validate_path(file_path)
+
+        try:
+            # 使用 base64 命令流式读取文件，避免二进制数据在WebSocket中损坏
+            # base64输出是纯ASCII文本，可以安全地通过WebSocket传输
+            command = ['sh', '-c', f'base64 < "{file_path}"']
+
+            logger.info(f"Starting base64 streaming download from pod {pod_name}: {file_path}")
+
+            # 执行命令并流式读取
+            resp = stream(
+                self.v1.connect_get_namespaced_pod_exec,
+                pod_name,
+                self.namespace,
+                command=command,
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                _preload_content=False
+            )
+
+            # 流式读取base64编码的数据并解码
+            # 策略：累积一定量的base64文本（去除换行），然后解码并yield
+            import base64
+            error_chunks = []
+            total_bytes = 0
+            base64_buffer = ""  # 缓冲base64文本
+            DECODE_CHUNK_SIZE = 1024 * 1024  # 每1MB的base64文本解码一次（约750KB原始数据）
+
+            while resp.is_open():
+                resp.update(timeout=1)
+
+                # 读取stdout（base64文本）
+                if resp.peek_stdout():
+                    chunk = resp.read_stdout()
+                    # 确保是字符串
+                    if isinstance(chunk, bytes):
+                        chunk = chunk.decode('utf-8')
+
+                    # 添加到缓冲区
+                    base64_buffer += chunk
+
+                    # 当累积足够的数据时解码
+                    if len(base64_buffer) >= DECODE_CHUNK_SIZE:
+                        # 移除所有空白字符（换行、空格等）
+                        clean_base64 = ''.join(base64_buffer.split())
+
+                        # 计算可以解码的长度（必须是4的倍数）
+                        decodable_len = (len(clean_base64) // 4) * 4
+
+                        if decodable_len > 0:
+                            # 取出可解码的部分
+                            to_decode = clean_base64[:decodable_len]
+                            remaining = clean_base64[decodable_len:]
+
+                            # 解码并yield
+                            try:
+                                decoded = base64.b64decode(to_decode)
+                                total_bytes += len(decoded)
+                                yield decoded
+
+                                # 重置buffer，只保留剩余的字符
+                                base64_buffer = remaining
+                            except Exception as e:
+                                logger.error(f"Base64 decode error: {e}")
+                                # 清空buffer继续
+                                base64_buffer = ""
+
+                # 收集错误信息
+                if resp.peek_stderr():
+                    error_chunk = resp.read_stderr()
+                    error_chunks.append(error_chunk if isinstance(error_chunk, str) else error_chunk.decode('utf-8'))
+
+            resp.close()
+
+            # 处理剩余的base64数据
+            if base64_buffer:
+                clean_base64 = ''.join(base64_buffer.split())
+                if clean_base64:
+                    try:
+                        # 可能需要padding
+                        padding = (4 - len(clean_base64) % 4) % 4
+                        clean_base64 += '=' * padding
+                        decoded = base64.b64decode(clean_base64)
+                        total_bytes += len(decoded)
+                        yield decoded
+                    except Exception as e:
+                        logger.warning(f"Failed to decode remaining base64 data: {e}")
+
+            # 记录传输完成
+            logger.info(f"Base64 streaming download completed: {total_bytes / (1024*1024):.2f} MB from {file_path}")
+
+            # 检查错误
+            if error_chunks:
+                error_msg = ''.join(error_chunks)
+                if error_msg.strip():
+                    logger.error(f"Stderr from base64 command: {error_msg}")
+                    raise Exception(f"Base64 command failed: {error_msg}")
+
+        except Exception as e:
+            logger.error(f"Failed to stream file {file_path} from pod {pod_name}: {e}")
+            raise HTTPException(status_code=500, detail=f"Failed to stream file: {str(e)}")
+
     def _download_tar(self, pod_name: str, file_path: str) -> bytes:
         """
         使用 tar 方式下载文件（适合大文件，避免超时）

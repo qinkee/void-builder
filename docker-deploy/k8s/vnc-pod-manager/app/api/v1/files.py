@@ -1,7 +1,7 @@
 """Pod 文件操作 API 端点"""
 
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query, Form, Body
-from fastapi.responses import StreamingResponse, Response
+from fastapi.responses import Response, StreamingResponse
 from typing import Optional
 from urllib.parse import quote
 from pydantic import BaseModel
@@ -90,7 +90,7 @@ async def download_file(
     pod_file_manager = Depends(get_pod_file_manager)
 ):
     """
-    下载文件
+    下载文件（支持大文件）
 
     - **pod_name**: Pod 名称
     - **file_path**: 文件路径
@@ -102,24 +102,39 @@ async def download_file(
         raise HTTPException(status_code=403, detail="Not authorized")
 
     try:
-        # 读取文件内容
-        content = pod_file_manager.read_file(pod_name, file_path)
         filename = os.path.basename(file_path)
 
         from app.utils.file_helpers import FileHelper
         mime_type = FileHelper.get_mime_type(filename)
 
         # 使用 RFC 5987 规范编码文件名，支持中文等非 ASCII 字符
-        # 同时提供 ASCII 回退和 UTF-8 编码版本
         encoded_filename = quote(filename, safe='')
 
-        return Response(
-            content=content,
-            media_type=mime_type,
-            headers={
-                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
-            }
-        )
+        # 检查文件大小
+        file_info = pod_file_manager.get_file_info(pod_name, file_path)
+        file_size = file_info.get("size", 0)
+
+        # 大文件（>50MB）使用base64流式传输
+        if file_size > 50 * 1024 * 1024:
+            logger.info(f"Using base64 streaming for large file ({file_size / (1024*1024):.2f} MB): {file_path}")
+            return StreamingResponse(
+                pod_file_manager.read_file_stream(pod_name, file_path),
+                media_type=mime_type,
+                headers={
+                    "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
+                }
+            )
+        else:
+            # 小文件直接读取
+            logger.info(f"Direct read for small file ({file_size / (1024*1024):.2f} MB): {file_path}")
+            content = pod_file_manager.read_file(pod_name, file_path)
+            return Response(
+                content=content,
+                media_type=mime_type,
+                headers={
+                    "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
+                }
+            )
     except Exception as e:
         logger.error(f"Failed to download file: {e}")
         raise HTTPException(status_code=500, detail=str(e))

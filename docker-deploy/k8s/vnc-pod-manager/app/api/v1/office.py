@@ -1,7 +1,7 @@
 """OnlyOffice 集成 API 端点"""
 
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 import logging
 
 from app.dependencies import get_current_user, get_office_manager, get_pod_file_manager, get_office_token_manager
@@ -77,10 +77,12 @@ async def download_for_onlyoffice(
     pod_file_manager = Depends(get_pod_file_manager)
 ):
     """
-    OnlyOffice 文件下载端点
+    OnlyOffice 文件下载端点（支持大文件流式传输）
 
     此端点由 OnlyOffice 服务调用，不需要常规认证
     使用临时 token 验证
+
+    对于大文件（>50MB）使用流式传输，小文件直接返回
 
     - **token**: 临时访问 token
     """
@@ -90,9 +92,6 @@ async def download_for_onlyoffice(
 
         pod_name = payload["pod_name"]
         file_path = payload["file_path"]
-
-        # 读取文件
-        content = pod_file_manager.read_file(pod_name, file_path)
 
         from app.utils.file_helpers import FileHelper
         import os
@@ -104,13 +103,31 @@ async def download_for_onlyoffice(
         # RFC 5987 编码，支持中文文件名
         encoded_filename = quote(filename, safe='')
 
-        return Response(
-            content=content,
-            media_type=mime_type,
-            headers={
-                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
-            }
-        )
+        # 检查文件大小
+        file_info = pod_file_manager.get_file_info(pod_name, file_path)
+        file_size = file_info.get("size", 0)
+
+        # 大文件（>50MB）使用base64流式传输
+        if file_size > 50 * 1024 * 1024:
+            logger.info(f"Using base64 streaming for large file ({file_size / (1024*1024):.2f} MB): {file_path}")
+            return StreamingResponse(
+                pod_file_manager.read_file_stream(pod_name, file_path),
+                media_type=mime_type,
+                headers={
+                    "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
+                }
+            )
+        else:
+            # 小文件直接读取
+            logger.info(f"Direct read for small file ({file_size / (1024*1024):.2f} MB): {file_path}")
+            content = pod_file_manager.read_file(pod_name, file_path)
+            return Response(
+                content=content,
+                media_type=mime_type,
+                headers={
+                    "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
+                }
+            )
 
     except Exception as e:
         logger.error(f"OnlyOffice download failed: {e}")
