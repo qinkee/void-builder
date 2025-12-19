@@ -48,6 +48,12 @@ data:
   WOPI_ENABLED: "false"
   USE_UNAUTHORIZED_STORAGE: "true"
 
+  # Request filtering - 允许访问私有IP（集群内部通信）
+  DS_ALLOWPRIVATEIPADDRESS: "true"
+  DS_ALLOWMETAIPADDRESS: "true"
+  ALLOW_PRIVATE_IP_ADDRESS: "true"
+  ALLOW_META_IP_ADDRESS: "true"
+
 ---
 apiVersion: v1
 kind: Secret
@@ -81,7 +87,7 @@ spec:
     spec:
       containers:
       - name: onlyoffice
-        image: onlyoffice/documentserver:latest
+        image: onlyoffice/documentserver:8.2.0
         imagePullPolicy: IfNotPresent
         ports:
         - name: http
@@ -102,6 +108,34 @@ spec:
           limits:
             cpu: 2000m
             memory: 4Gi
+        lifecycle:
+          postStart:
+            exec:
+              command:
+              - /bin/bash
+              - -c
+              - |
+                # 等待配置文件生成
+                sleep 10
+                # 安装 jq 用于 JSON 处理
+                apt-get update -qq && apt-get install -y -qq jq > /dev/null 2>&1 || true
+                # 修改 local.json 允许私有 IP 访问
+                if [ -f /etc/onlyoffice/documentserver/local.json ]; then
+                  cp /etc/onlyoffice/documentserver/local.json /tmp/local.json.bak
+                  cat > /tmp/patch.json << 'PATCH'
+                {
+                  "services": {
+                    "CoAuthoring": {
+                      "requestFilteringAgent": {
+                        "allowPrivateIPAddress": true,
+                        "allowMetaIPAddress": true
+                      }
+                    }
+                  }
+                }
+                PATCH
+                  jq -s '.[0] * .[1]' /tmp/local.json.bak /tmp/patch.json > /etc/onlyoffice/documentserver/local.json || true
+                fi
         volumeMounts:
         - name: data
           mountPath: /var/www/onlyoffice/Data
