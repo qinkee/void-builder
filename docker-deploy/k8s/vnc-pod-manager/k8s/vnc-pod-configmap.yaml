@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vnc-pod-config
+  namespace: vnc-pods
+data:
+  # Claude Code / Anthropic 配置
+  ANTHROPIC_BASE_URL: "https://api.aicodemirror.com/api/claudecode"
+  ANTHROPIC_MODEL: "claude-sonnet-4"
+  ANTHROPIC_SMALL_FAST_MODEL: "claude-haiku-4"
+
+  # Happy CLI 配置
+  HAPPY_SERVER_URL: "http://192.168.10.254:3005"
+  HAPPY_WEBAPP_URL: "http://192.168.10.254:3005"
+  HAPPY_DEFAULT_AUTH_METHOD: "web"
+  HAPPY_HOME_DIR: "/root/.happy"
+
+  # IM API 配置
+  IM_API_URL: "http://192.168.10.254:8888"

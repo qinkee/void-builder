@@ -91,18 +91,17 @@ COPY built-in-skills/ /root/.claude/skills/
 RUN python3 --version && \
     python3 -m pip --version
 
-# Set environment variables for Anthropic and Happy
-ENV ANTHROPIC_BASE_URL=https://api.moonshot.cn/anthropic
-ENV ANTHROPIC_AUTH_TOKEN=sk-OXWBALN2ktFHfpq6V8FqJrO0ZBBXXjiksnWobloldkA2HpBJ
-ENV ANTHROPIC_MODEL=kimi-k2-turbo-preview
-ENV ANTHROPIC_SMALL_FAST_MODEL=kimi-k2-thinking
-ENV HAPPY_SERVER_URL=http://192.168.10.254:3005
-ENV HAPPY_WEBAPP_URL=http://192.168.10.254:3005
-ENV HAPPY_DEFAULT_AUTH_METHOD=web
-ENV IM_API_URL=http://192.168.10.254:8888
+# Environment variables are now managed via Kubernetes ConfigMap and Secret
+# See k8s/vnc-pod-configmap.yaml and k8s/vnc-pod-secret.yaml
+# The following environment variables will be injected at runtime:
+# - ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY, ANTHROPIC_MODEL, ANTHROPIC_SMALL_FAST_MODEL
+# - HAPPY_SERVER_URL, HAPPY_WEBAPP_URL, HAPPY_DEFAULT_AUTH_METHOD, HAPPY_HOME_DIR
+# - IM_API_URL
 
-# Happy auth credentials (override via environment or mount volume)
-ENV HAPPY_HOME_DIR=/root/.happy
+# Happy auth credentials (will be managed via Kubernetes ConfigMap/Secret)
+# The following environment variables will be injected at runtime:
+# - HAPPY_HOME_DIR
+# - HAPPY_PUBLIC_KEY (if available)
 # ENV HAPPY_AUTH_TOKEN=""
 # ENV HAPPY_AUTH_PUBLIC_KEY=""
 # ENV HAPPY_AUTH_MACHINE_KEY=""

@@ -237,15 +237,27 @@ class K8sManager:
                             client.V1ContainerPort(container_port=6080, name="novnc", protocol="TCP"),
                             client.V1ContainerPort(container_port=22, name="ssh", protocol="TCP")
                         ],
+                        # Load environment variables from ConfigMap and Secret
+                        env_from=[
+                            client.V1EnvFromSource(
+                                config_map_ref=client.V1ConfigMapEnvSource(
+                                    name="vnc-pod-config"
+                                )
+                            ),
+                            client.V1EnvFromSource(
+                                secret_ref=client.V1SecretEnvSource(
+                                    name="vnc-pod-secret"
+                                )
+                            )
+                        ],
+                        # Pod-specific environment variables (dynamically generated)
                         env=[
                             client.V1EnvVar(name="USER_ID", value=user_id),
-                            client.V1EnvVar(name="VNC_PASSWORD", value=vnc_password),  # Use last 12 chars of API token or fallback
+                            client.V1EnvVar(name="VNC_PASSWORD", value=vnc_password),
                             client.V1EnvVar(name="DISPLAY", value=":1"),
                             client.V1EnvVar(name="VNC_RESOLUTION", value="1920x1080"),
                             client.V1EnvVar(name="VNC_DEPTH", value="24"),
-                            client.V1EnvVar(name="WORKDIR", value="/root/workspace"),
-                            client.V1EnvVar(name="HAPPY_SERVER_URL", value="http://192.168.10.254:3005"),  # 使用内网IP加速响应
-                            client.V1EnvVar(name="HAPPY_DEFAULT_AUTH_METHOD", value="web")  # 强制Happy CLI走Web认证
+                            client.V1EnvVar(name="WORKDIR", value="/root/workspace")
                         ] + ([client.V1EnvVar(name="VOID_SK_TOKEN", value=api_token)] if api_token else []) + ([
                             client.V1EnvVar(name="HAPPY_PUBLIC_KEY", value=happy_secret_key)
                         ] if happy_secret_key else []),
