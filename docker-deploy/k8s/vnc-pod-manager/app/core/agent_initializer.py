@@ -525,20 +525,65 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
         """
         安装和配置 MCP 服务器
 
+        支持两种传输类型：
+        1. stdio: 本地进程（使用 command + args + env）
+        2. http: 远程服务（使用 url + headers）
+
+        对于旧格式（只有 url 字段），会自动判断：
+        - 如果 url 以 http:// 或 https:// 开头，视为 http 传输
+        - 否则视为 stdio 传输，url 作为 command
+
         Args:
             pod_name: Pod 名称
-            mcp_server: MCP 服务器配置（url 实际是 command）
+            mcp_server: MCP 服务器配置
         """
         try:
-            # 1. 根据 command 判断是否需要安装依赖
-            # 例如：如果是 npx 命令，可能需要先安装 npm 包
-            command = mcp_server.url  # url 字段实际存储的是 command
+            # 1. 准备服务器配置
+            server_config = {}
 
-            if command.startswith("npx"):
-                # 提取包名（如果在 description 中有提到）
-                # 或者假设 name 就是包名
-                # 这里简化处理，不进行额外安装
-                logger.info(f"MCP server {mcp_server.name} uses npx, assuming package is available")
+            # 判断传输类型
+            if hasattr(mcp_server, 'transport') and mcp_server.transport:
+                # 新格式：明确指定传输类型
+                if mcp_server.transport == 'http':
+                    # HTTP 传输
+                    server_config = {
+                        "command": "curl",  # 或使用专门的 HTTP MCP 代理
+                        "args": [mcp_server.url] if mcp_server.url else [],
+                        "env": mcp_server.headers or {}
+                    }
+                    logger.info(f"Configuring HTTP MCP server: {mcp_server.name} -> {mcp_server.url}")
+                elif mcp_server.transport == 'stdio':
+                    # Stdio 传输
+                    server_config = {
+                        "command": mcp_server.command or "",
+                        "args": mcp_server.args or [],
+                        "env": mcp_server.env or {}
+                    }
+                    logger.info(f"Configuring Stdio MCP server: {mcp_server.name} -> {mcp_server.command}")
+                else:
+                    raise ValueError(f"Unknown transport type: {mcp_server.transport}")
+            else:
+                # 旧格式：自动判断（向后兼容）
+                if hasattr(mcp_server, 'url') and mcp_server.url:
+                    url = mcp_server.url
+                    if url.startswith('http://') or url.startswith('https://'):
+                        # HTTP URL
+                        server_config = {
+                            "command": "curl",
+                            "args": [url],
+                            "env": {}
+                        }
+                        logger.info(f"Auto-detected HTTP MCP server: {mcp_server.name} -> {url}")
+                    else:
+                        # Stdio command
+                        server_config = {
+                            "command": url,
+                            "args": [],
+                            "env": {}
+                        }
+                        logger.info(f"Auto-detected Stdio MCP server: {mcp_server.name} -> {url}")
+                else:
+                    raise ValueError("MCP server missing transport type or url field")
 
             # 2. 更新 Claude 配置文件
             config_path = "/root/.claude/claude_desktop_config.json"
@@ -555,20 +600,13 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
             if "mcpServers" not in config:
                 config["mcpServers"] = {}
 
-            # 将 url（实际是 command）解析为 command 和 args
-            # 简单起见，我们假设 url 就是完整的 command
-            # 如果需要更复杂的解析，可以在这里扩展
-            config["mcpServers"][mcp_server.name] = {
-                "command": command,
-                "args": [],  # 可以根据 description 进一步解析
-                "env": {}
-            }
+            config["mcpServers"][mcp_server.name] = server_config
 
             # 写回配置文件
             config_content = json.dumps(config, indent=2, ensure_ascii=False).encode('utf-8')
             self.pod_file_manager.write_file(pod_name, config_path, config_content)
 
-            logger.info(f"MCP server {mcp_server.name} configured in claude_desktop_config.json")
+            logger.info(f"MCP server {mcp_server.name} successfully configured in claude_desktop_config.json")
 
         except Exception as e:
             logger.error(f"Failed to install MCP server {mcp_server.name}: {e}")

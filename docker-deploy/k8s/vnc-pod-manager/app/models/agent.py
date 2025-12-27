@@ -8,11 +8,22 @@ from datetime import datetime
 class MCPServer(BaseModel):
     """MCP 服务器配置
 
-    注意：根据 API 返回格式，url 字段实际存储的是 command
+    支持两种传输类型：
+    1. stdio: 本地进程（使用 command + args + env）
+    2. http: 远程服务（使用 url + headers）
     """
-    url: str  # 实际是 command，如 "npx"、"node" 等
     name: str  # 服务器名称
-    description: str  # 服务器描述
+    transport: str  # 传输类型：'stdio' 或 'http'
+    description: Optional[str] = None  # 服务器描述
+
+    # Stdio 传输专用字段
+    command: Optional[str] = None  # 命令，如 "npx"、"python"、"node"
+    args: Optional[List[str]] = None  # 参数列表，如 ["-y", "@package/name"]
+    env: Optional[Dict[str, str]] = None  # 环境变量字典
+
+    # HTTP 传输专用字段
+    url: Optional[str] = None  # HTTP 端点，如 "https://api.example.com/mcp/"
+    headers: Optional[Dict[str, str]] = None  # HTTP 请求头
 
 
 class MCPConfig(BaseModel):
