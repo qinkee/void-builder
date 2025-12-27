@@ -1,6 +1,6 @@
 """智能体相关数据模型"""
 
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, field_validator, model_validator
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 
@@ -24,6 +24,40 @@ class MCPServer(BaseModel):
     # HTTP 传输专用字段
     url: Optional[str] = None  # HTTP 端点，如 "https://api.example.com/mcp/"
     headers: Optional[Dict[str, str]] = None  # HTTP 请求头
+
+    @model_validator(mode='before')
+    @classmethod
+    def migrate_legacy_format(cls, data: Any) -> Any:
+        """自动迁移旧格式 MCP 配置
+
+        旧格式只有 url 字段，没有 transport 字段
+        根据 url 的值自动判断 transport 类型
+        """
+        if isinstance(data, dict):
+            # 如果已经有 transport 字段，直接返回
+            if 'transport' in data:
+                return data
+
+            # 旧格式自动迁移
+            if 'url' in data:
+                url_value = data.get('url', '')
+
+                # 判断是否为 HTTP URL
+                if url_value.startswith('http://') or url_value.startswith('https://'):
+                    # HTTP 传输
+                    data['transport'] = 'http'
+                    # url 字段保持不变
+                    # headers 字段可能已经存在
+                else:
+                    # Stdio 传输（旧格式中 url 实际上是 command）
+                    data['transport'] = 'stdio'
+                    data['command'] = url_value
+                    # args 和 env 字段可能已经存在
+                    # 删除 url 字段（因为它实际上是 command）
+                    if 'url' in data:
+                        del data['url']
+
+        return data
 
 
 class MCPConfig(BaseModel):
