@@ -547,6 +547,7 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
                 if mcp_server.transport == 'http':
                     # HTTP 传输
                     server_config = {
+                        "type": "stdio",
                         "command": "curl",  # 或使用专门的 HTTP MCP 代理
                         "args": [mcp_server.url] if mcp_server.url else [],
                         "env": mcp_server.headers or {}
@@ -555,6 +556,7 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
                 elif mcp_server.transport == 'stdio':
                     # Stdio 传输
                     server_config = {
+                        "type": "stdio",
                         "command": mcp_server.command or "",
                         "args": mcp_server.args or [],
                         "env": mcp_server.env or {}
@@ -569,6 +571,7 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
                     if url.startswith('http://') or url.startswith('https://'):
                         # HTTP URL
                         server_config = {
+                            "type": "stdio",
                             "command": "curl",
                             "args": [url],
                             "env": {}
@@ -577,6 +580,7 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
                     else:
                         # Stdio command
                         server_config = {
+                            "type": "stdio",
                             "command": url,
                             "args": [],
                             "env": {}
@@ -586,7 +590,7 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
                     raise ValueError("MCP server missing transport type or url field")
 
             # 2. 更新 Claude 配置文件
-            config_path = "/root/.claude/claude_desktop_config.json"
+            config_path = "/root/.claude.json"
 
             # 读取现有配置
             try:
@@ -606,7 +610,7 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
             config_content = json.dumps(config, indent=2, ensure_ascii=False).encode('utf-8')
             self.pod_file_manager.write_file(pod_name, config_path, config_content)
 
-            logger.info(f"MCP server {mcp_server.name} successfully configured in claude_desktop_config.json")
+            logger.info(f"MCP server {mcp_server.name} successfully configured in .claude.json")
 
         except Exception as e:
             logger.error(f"Failed to install MCP server {mcp_server.name}: {e}")
