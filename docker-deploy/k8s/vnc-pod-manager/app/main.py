@@ -18,7 +18,7 @@ from app.core.office_manager import OnlyOfficeManager
 from app.core.skill_parser import SkillParser
 from app.core.task_manager import TaskManager
 from app.utils.office_token import OfficeTokenManager
-from app.api.v1 import pods, health, monitor, files, office, chats, skills, agents
+from app.api.v1 import pods, health, monitor, files, office, chats, skills, agents, mcp
 
 # Configure logging
 logging.basicConfig(
@@ -946,6 +946,7 @@ app.include_router(office.router, prefix="/api/v1")
 app.include_router(skills.router, prefix="/api/v1")
 app.include_router(skills.tasks_router, prefix="/api/v1")  # 任务查询独立路由
 app.include_router(agents.router, prefix="/api/v1")
+app.include_router(mcp.router, prefix="/api/v1")  # MCP 测试路由
 app.include_router(chats.router, prefix="/api/v1/chats", tags=["聊天符号链接"])
 
 if __name__ == "__main__":
