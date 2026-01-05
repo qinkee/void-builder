@@ -188,7 +188,11 @@ class AgentInitializer:
                         self.redis.setex(mcp_cache_key, self.version_cache_ttl, "1")
                         logger.info(f"Task {task_id}: Cached MCP configuration for version {version}")
 
-            # 5. 标记任务完成
+            # 5. 写入当前智能体信息文件（供 happy-cli 读取）
+            await self._write_current_agent_info(pod_name, agent_id, agent_data.name if hasattr(agent_data, 'name') else None)
+            logger.info(f"Task {task_id}: Current agent info written to /root/.happy/current_agent.json")
+
+            # 6. 标记任务完成
             self.task_manager.complete_task(task_id)
             logger.info(f"Task {task_id}: Agent initialization completed")
 
@@ -615,6 +619,46 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
         except Exception as e:
             logger.error(f"Failed to install MCP server {mcp_server.name}: {e}")
             raise
+
+    async def _write_current_agent_info(
+        self,
+        pod_name: str,
+        agent_id: str,
+        agent_name: str = None
+    ):
+        """
+        写入当前智能体信息到 /root/.happy/current_agent.json
+
+        happy-cli 的 sendUsageData 会读取此文件来获取 agentId/agentName，
+        用于在 usage-report 中标记当前智能体信息。
+
+        Args:
+            pod_name: Pod 名称
+            agent_id: 智能体 ID
+            agent_name: 智能体名称（可选）
+        """
+        agent_info_path = "/root/.happy/current_agent.json"
+
+        try:
+            # 确保 .happy 目录存在
+            await self._exec_command(pod_name, ["mkdir", "-p", "/root/.happy"])
+
+            # 构建智能体信息
+            agent_info = {
+                "agentId": str(agent_id),
+                "agentName": agent_name,
+                "updatedAt": datetime.now().isoformat()
+            }
+
+            # 写入 JSON 文件
+            content = json.dumps(agent_info, ensure_ascii=False, indent=2).encode('utf-8')
+            self.pod_file_manager.write_file(pod_name, agent_info_path, content)
+
+            logger.info(f"Written current agent info: agentId={agent_id}, agentName={agent_name}")
+
+        except Exception as e:
+            logger.warning(f"Failed to write current agent info (non-fatal): {e}")
+            # 不抛出异常，这是非关键性操作
 
     async def _exec_command(
         self,
