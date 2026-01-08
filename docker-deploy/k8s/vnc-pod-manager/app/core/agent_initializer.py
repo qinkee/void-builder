@@ -192,7 +192,22 @@ class AgentInitializer:
             await self._write_current_agent_info(pod_name, agent_id, agent_data.name if hasattr(agent_data, 'name') else None)
             logger.info(f"Task {task_id}: Current agent info written to /root/.happy/current_agent.json")
 
-            # 6. 标记任务完成
+            # 6. 生成推荐问题（使用 Claude Code CLI）
+            self.task_manager.update_task_status(task_id, current_step="generating_recommendations")
+            logger.info(f"Task {task_id}: Generating personalized recommendations")
+
+            try:
+                recommendations = await self._generate_recommendations(pod_name, agent_data, timeout=60)
+                if recommendations:
+                    self.task_manager.set_recommendations(task_id, recommendations)
+                    logger.info(f"Task {task_id}: Generated {len(recommendations)} recommendations")
+                else:
+                    logger.info(f"Task {task_id}: No recommendations generated")
+            except Exception as e:
+                logger.warning(f"Task {task_id}: Failed to generate recommendations (non-fatal): {e}")
+                # 推荐生成失败不影响初始化成功状态
+
+            # 7. 标记任务完成
             self.task_manager.complete_task(task_id)
             logger.info(f"Task {task_id}: Agent initialization completed")
 
@@ -659,6 +674,147 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
         except Exception as e:
             logger.warning(f"Failed to write current agent info (non-fatal): {e}")
             # 不抛出异常，这是非关键性操作
+
+    async def _generate_recommendations(
+        self,
+        pod_name: str,
+        agent_data: AgentData,
+        timeout: int = 30  # 使用 haiku 模型，超时时间减少到 30 秒
+    ) -> List[str]:
+        """
+        使用 Claude Code CLI 生成个性化推荐问题
+
+        根据智能体的配置（技能、MCP、系统提示）和用户 IM 数据生成推荐
+
+        Args:
+            pod_name: Pod 名称
+            agent_data: 智能体数据
+            timeout: 超时时间（秒）
+
+        Returns:
+            推荐问题列表（最多3个）
+        """
+        try:
+            # 构建 prompt
+            prompt = self._build_recommendation_prompt(agent_data)
+
+            # 转义 prompt 中的特殊字符用于 shell
+            escaped_prompt = prompt.replace("'", "'\\''")
+
+            # 执行 Claude Code CLI
+            # 使用 --print 模式获取纯文本输出，--dangerously-skip-permissions 跳过权限检查
+            # 使用 --model haiku 加速生成（推荐问题是简单任务）
+            # 使用 --max-tokens 200 限制输出长度
+            # 注意：--dangerously-skip-permissions 不能在 root 用户下使用，需要切换到 void 用户
+            shell_script = f"""
+# 确保 void 用户存在
+if ! id -u void >/dev/null 2>&1; then
+    useradd -m -s /bin/bash void 2>/dev/null || true
+fi
+
+# 获取必要的环境变量
+ANTHROPIC_API_KEY="${{ANTHROPIC_API_KEY}}"
+ANTHROPIC_BASE_URL="${{ANTHROPIC_BASE_URL}}"
+ANTHROPIC_MODEL="${{ANTHROPIC_MODEL}}"
+ANTHROPIC_SMALL_FAST_MODEL="${{ANTHROPIC_SMALL_FAST_MODEL}}"
+
+# 以 void 用户身份运行 Claude CLI，传递环境变量
+# 使用 haiku 模型加速生成，限制输出长度
+su - void -c "ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' ANTHROPIC_BASE_URL='$ANTHROPIC_BASE_URL' ANTHROPIC_MODEL='$ANTHROPIC_MODEL' ANTHROPIC_SMALL_FAST_MODEL='$ANTHROPIC_SMALL_FAST_MODEL' claude --print --model haiku --max-tokens 200 --dangerously-skip-permissions '{escaped_prompt}'"
+"""
+            command = ["sh", "-c", shell_script]
+
+            logger.info(f"Executing Claude CLI (haiku) for recommendations in pod {pod_name}")
+            result = await self._exec_command(pod_name, command, timeout=timeout)
+
+            # 解析结果（期望格式：每行一个问题）
+            if not result or not result.strip():
+                logger.warning("Claude CLI returned empty result")
+                return []
+
+            lines = [line.strip() for line in result.strip().split('\n') if line.strip()]
+
+            # 过滤和清理
+            recommendations = []
+            for line in lines:
+                # 移除序号前缀（如 "1. "、"- "、"• " 等）
+                import re
+                cleaned = re.sub(r'^[\d]+[\.\)\-\s]+|^[\-\•\*\s]+', '', line).strip()
+
+                # 移除可能的引号
+                cleaned = cleaned.strip('"\'')
+
+                # 忽略太短或太长的行
+                if cleaned and 5 < len(cleaned) < 100:
+                    recommendations.append(cleaned)
+                    if len(recommendations) >= 3:
+                        break
+
+            logger.info(f"Parsed {len(recommendations)} recommendations from Claude CLI output")
+            return recommendations
+
+        except Exception as e:
+            logger.error(f"Failed to generate recommendations: {e}")
+            return []
+
+    def _build_recommendation_prompt(self, agent_data: AgentData) -> str:
+        """
+        构建用于生成推荐问题的 prompt
+
+        Args:
+            agent_data: 智能体数据
+
+        Returns:
+            完整的 prompt 字符串
+        """
+        # 收集智能体能力信息
+        skills_info = ""
+        if agent_data.skills:
+            skill_details = [f"{s.name}: {s.description}" for s in agent_data.skills[:5]]  # 最多5个
+            skills_info = f"技能包:\n" + "\n".join(f"  - {d}" for d in skill_details)
+
+        mcp_info = ""
+        if agent_data.mcp and agent_data.mcp.enabled and agent_data.mcp.servers:
+            server_details = []
+            for s in agent_data.mcp.servers[:5]:  # 最多5个
+                desc = f"{s.name}"
+                if s.description:
+                    desc += f": {s.description}"
+                server_details.append(desc)
+            mcp_info = f"MCP服务器:\n" + "\n".join(f"  - {d}" for d in server_details)
+
+        # 系统提示的摘要（取前800字符）
+        system_prompt_summary = ""
+        if agent_data.systemPrompt:
+            summary = agent_data.systemPrompt[:800]
+            if len(agent_data.systemPrompt) > 800:
+                summary += "..."
+            system_prompt_summary = f"系统提示摘要:\n{summary}"
+
+        prompt = f"""你是一个帮助用户快速上手的助手。根据以下智能体配置，生成3个用户可能感兴趣的推荐问题。
+
+智能体名称: {agent_data.agentName}
+描述: {agent_data.description or '无'}
+
+{skills_info}
+
+{mcp_info}
+
+{system_prompt_summary}
+
+用户IM数据路径: /root/.archive（如果需要了解用户背景，可以查看该目录下的聊天记录和文件）
+
+要求:
+1. 生成3个简短、具体、有吸引力的问题
+2. 问题应该展示智能体的核心能力
+3. 问题应该是用户可能真正想问的，结合用户的实际场景
+4. 每个问题一行，不要加序号或前缀
+5. 问题长度控制在15-50个字符
+6. 使用用户可能会用的口语化表达
+
+直接输出3个问题，每行一个:"""
+
+        return prompt
 
     async def _exec_command(
         self,

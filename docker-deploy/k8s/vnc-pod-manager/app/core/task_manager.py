@@ -114,7 +114,8 @@ class TaskManager:
                 result=TaskDetails(**task_data["result"]) if task_data.get("result") else None,
                 errors=task_data.get("errors", []),
                 created_at=task_data["created_at"],
-                updated_at=task_data["updated_at"]
+                updated_at=task_data["updated_at"],
+                recommendations=task_data.get("recommendations")
             )
         except Exception as e:
             logger.error(f"Failed to parse task data for {task_id}: {e}")
@@ -266,6 +267,38 @@ class TaskManager:
             task_id,
             **{"result.systemPrompt_created": created}
         )
+
+    def set_recommendations(self, task_id: str, recommendations: list):
+        """
+        设置推荐问题列表
+
+        Args:
+            task_id: 任务 ID
+            recommendations: 推荐问题列表
+        """
+        key = self._get_task_key(task_id)
+        task_data_str = self.redis.get(key)
+
+        if not task_data_str:
+            logger.error(f"Cannot set recommendations for non-existent task: {task_id}")
+            return
+
+        try:
+            task_data = json.loads(task_data_str)
+            task_data["recommendations"] = recommendations
+            task_data["updated_at"] = datetime.utcnow().isoformat()
+
+            # 保存回 Redis
+            self.redis.setex(
+                key,
+                self.task_ttl,
+                json.dumps(task_data, ensure_ascii=False)
+            )
+
+            logger.info(f"Task {task_id}: Set {len(recommendations)} recommendations")
+
+        except Exception as e:
+            logger.error(f"Failed to set recommendations for task {task_id}: {e}")
 
     def add_error(self, task_id: str, error_message: str):
         """

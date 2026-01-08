@@ -154,3 +154,4 @@ class TaskStatusResponse(BaseModel):
     errors: List[str] = []
     created_at: str
     updated_at: str
+    recommendations: Optional[List[str]] = None  # 推荐问题列表（智能体初始化完成后生成）
