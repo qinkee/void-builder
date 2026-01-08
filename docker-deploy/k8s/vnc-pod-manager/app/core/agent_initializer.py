@@ -192,29 +192,39 @@ class AgentInitializer:
             await self._write_current_agent_info(pod_name, agent_id, agent_data.name if hasattr(agent_data, 'name') else None)
             logger.info(f"Task {task_id}: Current agent info written to /root/.happy/current_agent.json")
 
-            # 6. 生成推荐问题（使用 Claude Code CLI）
-            self.task_manager.update_task_status(task_id, current_step="generating_recommendations")
-            logger.info(f"Task {task_id}: Generating personalized recommendations")
-
-            try:
-                recommendations = await self._generate_recommendations(pod_name, agent_data, timeout=60)
-                if recommendations:
-                    self.task_manager.set_recommendations(task_id, recommendations)
-                    logger.info(f"Task {task_id}: Generated {len(recommendations)} recommendations")
-                else:
-                    logger.info(f"Task {task_id}: No recommendations generated")
-            except Exception as e:
-                logger.warning(f"Task {task_id}: Failed to generate recommendations (non-fatal): {e}")
-                # 推荐生成失败不影响初始化成功状态
-
-            # 7. 标记任务完成
+            # 6. 标记任务完成（先让前端显示成功状态，推荐问题异步生成）
             self.task_manager.complete_task(task_id)
-            logger.info(f"Task {task_id}: Agent initialization completed")
+            logger.info(f"Task {task_id}: Agent initialization completed (recommendations generating in background)")
+
+            # 7. 异步生成推荐问题（后台执行，不阻塞）
+            # 使用 asyncio.create_task 在后台生成，前端可以继续轮询获取推荐问题
+            import asyncio
+            asyncio.create_task(self._generate_recommendations_background(task_id, pod_name, agent_data))
 
         except Exception as e:
             error_msg = f"Agent initialization failed: {str(e)}"
             logger.error(error_msg, exc_info=True)
             self.task_manager.fail_task(task_id, error_msg)
+
+    async def _generate_recommendations_background(
+        self,
+        task_id: str,
+        pod_name: str,
+        agent_data: AgentData
+    ) -> None:
+        """
+        后台异步生成推荐问题（不阻塞主流程）
+        """
+        try:
+            logger.info(f"Task {task_id}: Starting background recommendation generation")
+            recommendations = await self._generate_recommendations(pod_name, agent_data, timeout=30)
+            if recommendations:
+                self.task_manager.set_recommendations(task_id, recommendations)
+                logger.info(f"Task {task_id}: Background generated {len(recommendations)} recommendations")
+            else:
+                logger.info(f"Task {task_id}: No recommendations generated in background")
+        except Exception as e:
+            logger.warning(f"Task {task_id}: Background recommendation generation failed (non-fatal): {e}")
 
     async def _fetch_agent_info(self, agent_id: str, user_token: str = None) -> Optional[AgentData]:
         """
@@ -704,7 +714,6 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
             # 执行 Claude Code CLI
             # 使用 --print 模式获取纯文本输出，--dangerously-skip-permissions 跳过权限检查
             # 使用 --model haiku 加速生成（推荐问题是简单任务）
-            # 使用 --max-tokens 200 限制输出长度
             # 注意：--dangerously-skip-permissions 不能在 root 用户下使用，需要切换到 void 用户
             shell_script = f"""
 # 确保 void 用户存在
@@ -719,8 +728,8 @@ ANTHROPIC_MODEL="${{ANTHROPIC_MODEL}}"
 ANTHROPIC_SMALL_FAST_MODEL="${{ANTHROPIC_SMALL_FAST_MODEL}}"
 
 # 以 void 用户身份运行 Claude CLI，传递环境变量
-# 使用 haiku 模型加速生成，限制输出长度
-su - void -c "ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' ANTHROPIC_BASE_URL='$ANTHROPIC_BASE_URL' ANTHROPIC_MODEL='$ANTHROPIC_MODEL' ANTHROPIC_SMALL_FAST_MODEL='$ANTHROPIC_SMALL_FAST_MODEL' claude --print --model haiku --max-tokens 200 --dangerously-skip-permissions '{escaped_prompt}'"
+# 使用 haiku 模型加速生成
+su - void -c "ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' ANTHROPIC_BASE_URL='$ANTHROPIC_BASE_URL' ANTHROPIC_MODEL='$ANTHROPIC_MODEL' ANTHROPIC_SMALL_FAST_MODEL='$ANTHROPIC_SMALL_FAST_MODEL' claude --print --model haiku --dangerously-skip-permissions '{escaped_prompt}'"
 """
             command = ["sh", "-c", shell_script]
 
@@ -734,7 +743,7 @@ su - void -c "ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' ANTHROPIC_BASE_URL='$ANTHRO
 
             lines = [line.strip() for line in result.strip().split('\n') if line.strip()]
 
-            # 过滤和清理
+            # 简单清理，不做严格过滤
             recommendations = []
             for line in lines:
                 # 移除序号前缀（如 "1. "、"- "、"• " 等）
@@ -744,7 +753,7 @@ su - void -c "ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' ANTHROPIC_BASE_URL='$ANTHRO
                 # 移除可能的引号
                 cleaned = cleaned.strip('"\'')
 
-                # 忽略太短或太长的行
+                # 基本长度检查
                 if cleaned and 5 < len(cleaned) < 100:
                     recommendations.append(cleaned)
                     if len(recommendations) >= 3:
@@ -759,7 +768,7 @@ su - void -c "ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' ANTHROPIC_BASE_URL='$ANTHRO
 
     def _build_recommendation_prompt(self, agent_data: AgentData) -> str:
         """
-        构建用于生成推荐问题的 prompt
+        构建用于生成推荐问题的 prompt（精简版，确保稳定输出3条）
 
         Args:
             agent_data: 智能体数据
@@ -767,52 +776,22 @@ su - void -c "ANTHROPIC_API_KEY='$ANTHROPIC_API_KEY' ANTHROPIC_BASE_URL='$ANTHRO
         Returns:
             完整的 prompt 字符串
         """
-        # 收集智能体能力信息
+        # 收集智能体能力信息（精简）
         skills_info = ""
         if agent_data.skills:
-            skill_details = [f"{s.name}: {s.description}" for s in agent_data.skills[:5]]  # 最多5个
-            skills_info = f"技能包:\n" + "\n".join(f"  - {d}" for d in skill_details)
+            skill_names = [s.name for s in agent_data.skills[:3]]
+            skills_info = f"技能: {', '.join(skill_names)}"
 
-        mcp_info = ""
-        if agent_data.mcp and agent_data.mcp.enabled and agent_data.mcp.servers:
-            server_details = []
-            for s in agent_data.mcp.servers[:5]:  # 最多5个
-                desc = f"{s.name}"
-                if s.description:
-                    desc += f": {s.description}"
-                server_details.append(desc)
-            mcp_info = f"MCP服务器:\n" + "\n".join(f"  - {d}" for d in server_details)
+        # 精简的 prompt，确保稳定输出3条有效问题
+        prompt = f"""为"{agent_data.agentName}"生成3个推荐问题。能力:{agent_data.description or '通用助手'} {skills_info}
 
-        # 系统提示的摘要（取前800字符）
-        system_prompt_summary = ""
-        if agent_data.systemPrompt:
-            summary = agent_data.systemPrompt[:800]
-            if len(agent_data.systemPrompt) > 800:
-                summary += "..."
-            system_prompt_summary = f"系统提示摘要:\n{summary}"
+规则:只输出3行,每行一个用户请求,口语化,如"帮我..."。不要序号,不要解释。
 
-        prompt = f"""你是一个帮助用户快速上手的助手。根据以下智能体配置，生成3个用户可能感兴趣的推荐问题。
+帮我写一份工作周报
+我想分析这个数据的趋势
+能帮我优化这段代码吗
 
-智能体名称: {agent_data.agentName}
-描述: {agent_data.description or '无'}
-
-{skills_info}
-
-{mcp_info}
-
-{system_prompt_summary}
-
-用户IM数据路径: /root/.archive（如果需要了解用户背景，可以查看该目录下的聊天记录和文件）
-
-要求:
-1. 生成3个简短、具体、有吸引力的问题
-2. 问题应该展示智能体的核心能力
-3. 问题应该是用户可能真正想问的，结合用户的实际场景
-4. 每个问题一行，不要加序号或前缀
-5. 问题长度控制在15-50个字符
-6. 使用用户可能会用的口语化表达
-
-直接输出3个问题，每行一个:"""
+现在输出3个问题:"""
 
         return prompt
 
