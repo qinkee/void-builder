@@ -74,3 +74,38 @@ async def get_current_user(authorization: str = Header(None)):
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
     return user_info
+
+
+async def get_current_user_with_query_token(
+    token: Optional[str] = None,
+    authorization: str = Header(None)
+):
+    """
+    Extract and validate user from URL query parameter or Authorization header
+    Priority: URL query parameter > Authorization header
+    """
+    from app.main import token_manager
+
+    # 优先使用URL参数中的token
+    auth_token = token
+
+    # 如果URL参数中没有token，则尝试从header中获取
+    if not auth_token and authorization:
+        auth_token = authorization
+        if authorization.startswith("Bearer "):
+            auth_token = authorization[7:]
+
+    # 如果两者都没有，返回401错误
+    if not auth_token:
+        raise HTTPException(status_code=401, detail="Token missing (provide via 'token' query parameter or Authorization header)")
+
+    # Check if token is blacklisted
+    if token_manager.is_blacklisted(auth_token):
+        raise HTTPException(status_code=401, detail="Token has been revoked")
+
+    # Validate token
+    user_info = token_manager.validate_token(auth_token)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    return user_info

@@ -8,7 +8,7 @@ from pydantic import BaseModel
 import logging
 import os
 
-from app.dependencies import get_current_user, get_pod_file_manager
+from app.dependencies import get_current_user, get_pod_file_manager, get_current_user_with_query_token
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +86,15 @@ async def get_file_info(
 async def download_file(
     pod_name: str,
     file_path: str = Query(..., description="文件路径"),
-    user_info: dict = Depends(get_current_user),
+    user_info: dict = Depends(get_current_user_with_query_token),
     pod_file_manager = Depends(get_pod_file_manager)
 ):
     """
     下载文件（支持大文件）
+
+    支持两种认证方式：
+    1. URL查询参数: ?token=xxx
+    2. Authorization header: Bearer xxx
 
     - **pod_name**: Pod 名称
     - **file_path**: 文件路径
@@ -144,11 +148,15 @@ async def download_file(
 async def download_directory_archive(
     pod_name: str,
     dir_path: str = Query(..., description="目录路径"),
-    user_info: dict = Depends(get_current_user),
+    user_info: dict = Depends(get_current_user_with_query_token),
     pod_file_manager = Depends(get_pod_file_manager)
 ):
     """
     打包下载目录为 ZIP 格式
+
+    支持两种认证方式：
+    1. URL查询参数: ?token=xxx
+    2. Authorization header: Bearer xxx
 
     - **pod_name**: Pod 名称
     - **dir_path**: 目录路径
