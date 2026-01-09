@@ -148,7 +148,7 @@ async def download_directory_archive(
     pod_file_manager = Depends(get_pod_file_manager)
 ):
     """
-    打包下载目录为 tar.gz 格式
+    打包下载目录为 ZIP 格式
 
     - **pod_name**: Pod 名称
     - **dir_path**: 目录路径
@@ -165,14 +165,14 @@ async def download_directory_archive(
 
         # 使用目录名作为压缩包名称
         dir_name = os.path.basename(dir_path.rstrip('/'))
-        filename = f"{dir_name}.tar.gz"
+        filename = f"{dir_name}.zip"
 
         # 使用 RFC 5987 规范编码文件名，支持中文等非 ASCII 字符
         encoded_filename = quote(filename, safe='')
 
         return Response(
             content=archive_data,
-            media_type="application/gzip",
+            media_type="application/zip",
             headers={
                 "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
             }

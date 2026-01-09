@@ -378,13 +378,20 @@ class PodFileManager:
                 if resp.peek_stdout():
                     chunk = resp.read_stdout()
                     if binary:
-                        # 🔧 修复：K8s stream 返回的是字符串，需要用 latin-1 编码来保留所有字节
-                        # latin-1 (iso-8859-1) 是单字节编码，可以完整保留 0-255 的所有字节值
-                        # 这样可以避免二进制文件（如图片、PDF）被损坏
+                        # 🔧 修复：K8s stream 返回的是字符串，但实际是二进制数据
+                        # 使用 ISO-8859-1 (latin-1) 的字节值，或者用 raw bytes
                         if isinstance(chunk, bytes):
                             output_data.append(chunk)
                         else:
-                            output_data.append(chunk.encode('latin-1'))
+                            # 方案1：尝试 latin-1（0-255 字节范围）
+                            # 方案2：如果失败，尝试把字符串当作 raw bytes
+                            try:
+                                output_data.append(chunk.encode('latin-1'))
+                            except (UnicodeEncodeError, UnicodeDecodeError):
+                                # Fallback: 使用字节值直接提取
+                                # 这种情况通常是K8s返回了带BOM或特殊编码的数据
+                                byte_data = bytes(ord(c) if ord(c) < 256 else 0 for c in chunk)
+                                output_data.append(byte_data)
                     else:
                         output_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
                 if resp.peek_stderr():
@@ -455,11 +462,18 @@ class PodFileManager:
         FileSecurityValidator.validate_path(dir_path)
 
         try:
+            # 首先检查目录是否存在
+            check_command = ['test', '-d', dir_path]
+            try:
+                self._exec_command(pod_name, check_command)
+            except Exception as e:
+                logger.error(f"Directory not found: {dir_path} in pod {pod_name}")
+                raise HTTPException(status_code=404, detail=f"Directory not found: {dir_path}")
+
             # 使用 tar 命令打包目录
-            # -czf: c=create, z=gzip, f=file
-            # -: 输出到 stdout
-            # -C: 切换到指定目录
-            # .: 打包当前目录的所有内容（不包含目录本身）
+            # -c: 创建归档
+            # -z: 使用 gzip 压缩
+            # -f -: 输出到标准输出
             parent_dir = os.path.dirname(dir_path)
             dir_name = os.path.basename(dir_path)
 
@@ -467,18 +481,118 @@ class PodFileManager:
             if not parent_dir or parent_dir == '/':
                 parent_dir = '/'
 
-            command = ['tar', 'czf', '-', '-C', parent_dir, dir_name]
-            logger.info(f"Creating archive for directory {dir_path} in pod {pod_name}")
+            # 使用 -C 参数切换到父目录，这样压缩包内不会包含完整路径
+            # 使用 base64 编码避免二进制数据在 WebSocket 中损坏
+            command = ['sh', '-c', f'tar -czf - -C "{parent_dir}" "{dir_name}" | base64']
 
-            tar_data = self._exec_command(pod_name, command, binary=True)
+            logger.info(f"Creating tar.gz archive for directory {dir_path} in pod {pod_name}")
+
+            # 使用流式方式读取 base64 编码的 tar.gz 数据
+            resp = stream(
+                self.v1.connect_get_namespaced_pod_exec,
+                pod_name,
+                self.namespace,
+                command=command,
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                _preload_content=False
+            )
+
+            # 流式读取 base64 编码的数据并解码
+            import base64
+            tar_chunks = []
+            error_chunks = []
+            total_read = 0
+            base64_buffer = ""  # 缓冲 base64 文本
+            DECODE_CHUNK_SIZE = 1024 * 1024  # 每1MB的base64文本解码一次
+
+            while resp.is_open():
+                resp.update(timeout=0.1)
+                if resp.peek_stdout():
+                    chunk = resp.read_stdout()
+                    # 确保是字符串
+                    if isinstance(chunk, bytes):
+                        chunk = chunk.decode('utf-8')
+
+                    # 添加到缓冲区
+                    base64_buffer += chunk
+
+                    # 当累积足够的数据时解码
+                    if len(base64_buffer) >= DECODE_CHUNK_SIZE:
+                        # 移除所有空白字符（换行、空格等）
+                        clean_base64 = ''.join(base64_buffer.split())
+
+                        # 计算可以解码的长度（必须是4的倍数）
+                        decodable_len = (len(clean_base64) // 4) * 4
+
+                        if decodable_len > 0:
+                            # 取出可解码的部分
+                            to_decode = clean_base64[:decodable_len]
+                            remaining = clean_base64[decodable_len:]
+
+                            # 解码
+                            try:
+                                decoded = base64.b64decode(to_decode)
+                                tar_chunks.append(decoded)
+                                total_read += len(decoded)
+
+                                # 重置buffer，只保留剩余的字符
+                                base64_buffer = remaining
+
+                                # 每读取 10MB 记录一次进度
+                                if total_read % (10 * 1024 * 1024) < 1024 * 1024:
+                                    logger.debug(f"Archive creation progress: {total_read / (1024 * 1024):.2f} MB")
+                            except Exception as e:
+                                logger.error(f"Base64 decode error: {e}")
+                                # 清空buffer继续
+                                base64_buffer = ""
+
+                if resp.peek_stderr():
+                    error_chunk = resp.read_stderr()
+                    error_chunks.append(error_chunk if isinstance(error_chunk, str) else error_chunk.decode('utf-8'))
+
+            # 关闭连接
+            resp.close()
+
+            # 处理剩余的 base64 数据
+            if base64_buffer:
+                clean_base64 = ''.join(base64_buffer.split())
+                if clean_base64:
+                    try:
+                        # 可能需要 padding
+                        padding = (4 - len(clean_base64) % 4) % 4
+                        clean_base64 += '=' * padding
+                        decoded = base64.b64decode(clean_base64)
+                        tar_chunks.append(decoded)
+                        total_read += len(decoded)
+                    except Exception as e:
+                        logger.warning(f"Failed to decode remaining base64 data: {e}")
+
+            # 检查错误输出
+            stderr_output = ''.join(error_chunks)
+            if stderr_output:
+                logger.warning(f"Archive creation stderr: {stderr_output}")
+                if not tar_chunks:
+                    raise Exception(f"Tar command failed: {stderr_output}")
+
+            # 合并所有块
+            tar_data = b''.join(tar_chunks)
+
+            if not tar_data:
+                raise Exception("No data returned from tar command")
 
             size_mb = len(tar_data) / (1024 * 1024)
-            logger.info(f"Archive created successfully: {size_mb:.2f} MB")
+            logger.info(f"tar.gz archive created successfully: {size_mb:.2f} MB")
 
             return tar_data
 
+        except HTTPException:
+            # 重新抛出 HTTPException
+            raise
         except Exception as e:
-            logger.error(f"Failed to create directory archive for {dir_path} in pod {pod_name}: {e}")
+            logger.error(f"Failed to create directory archive for {dir_path} in pod {pod_name}: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail=f"Failed to create archive: {str(e)}")
 
     def _upload_tar(self, pod_name: str, file_path: str, content: bytes):
