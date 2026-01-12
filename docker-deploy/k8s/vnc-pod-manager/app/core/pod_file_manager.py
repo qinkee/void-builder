@@ -49,7 +49,8 @@ class PodFileManager:
 
         try:
             # 执行 ls 命令
-            command = ['ls', '-la', '--time-style=iso', path]
+            # 使用 sh -c 并正确引用路径以支持目录名中的空格
+            command = ['sh', '-c', f'ls -la --time-style=iso "{path}"']
             try:
                 output = self._exec_command(pod_name, command)
             except Exception as e:
@@ -98,7 +99,8 @@ class PodFileManager:
 
         try:
             # 先检查文件大小
-            stat_output = self._exec_command(pod_name, ['stat', '-c', '%s', file_path])
+            # 使用 sh -c 并正确引用路径以支持文件名中的空格
+            stat_output = self._exec_command(pod_name, ['sh', '-c', f'stat -c "%s" "{file_path}"'])
             file_size = int(stat_output.strip())
             file_size_mb = file_size / (1024 * 1024)
 
@@ -135,9 +137,10 @@ class PodFileManager:
 
         try:
             # 确保目录存在
+            # 使用 sh -c 并正确引用路径以支持目录名中的空格
             dir_path = os.path.dirname(file_path)
             if dir_path:
-                self._exec_command(pod_name, ['mkdir', '-p', dir_path])
+                self._exec_command(pod_name, ['sh', '-c', f'mkdir -p "{dir_path}"'])
 
             # 使用 tar stream 上传
             self._upload_tar(pod_name, file_path, content)
@@ -161,10 +164,11 @@ class PodFileManager:
         FileSecurityValidator.validate_path(file_path)
 
         try:
+            # 使用 sh -c 并正确引用路径以支持文件名中的空格
             if recursive:
-                command = ['rm', '-rf', file_path]
+                command = ['sh', '-c', f'rm -rf "{file_path}"']
             else:
-                command = ['rm', file_path]
+                command = ['sh', '-c', f'rm "{file_path}"']
 
             try:
                 self._exec_command(pod_name, command)
@@ -266,7 +270,8 @@ class PodFileManager:
         FileSecurityValidator.validate_path(destination)
 
         try:
-            command = ['cp', '-r', source, destination]
+            # 使用 sh -c 并正确引用路径以支持文件名中的空格
+            command = ['sh', '-c', f'cp -r "{source}" "{destination}"']
             self._exec_command(pod_name, command)
             logger.info(f"Successfully copied {source} to {destination} in pod {pod_name}")
 
@@ -286,7 +291,8 @@ class PodFileManager:
         FileSecurityValidator.validate_path(dir_path)
 
         try:
-            command = ['mkdir', '-p', dir_path]
+            # 使用 sh -c 并正确引用路径以支持目录名中的空格
+            command = ['sh', '-c', f'mkdir -p "{dir_path}"']
             self._exec_command(pod_name, command)
             logger.info(f"Successfully created directory {dir_path} in pod {pod_name}")
 
@@ -310,7 +316,8 @@ class PodFileManager:
 
         try:
             # 使用 stat 命令获取详细信息
-            command = ['stat', '-c', '%s:%Y:%A:%F', file_path]
+            # 使用 sh -c 并正确引用路径以支持文件名中的空格
+            command = ['sh', '-c', f'stat -c "%s:%Y:%A:%F" "{file_path}"']
             output = self._exec_command(pod_name, command)
 
             parts = output.strip().split(':')
@@ -429,7 +436,10 @@ class PodFileManager:
         """
         try:
             # 创建 tar 包
-            command = ['tar', 'cf', '-', '-C', os.path.dirname(file_path), os.path.basename(file_path)]
+            # 使用 sh -c 并正确引用路径以支持文件名中的空格
+            dir_path = os.path.dirname(file_path)
+            file_name = os.path.basename(file_path)
+            command = ['sh', '-c', f'tar cf - -C "{dir_path}" "{file_name}"']
             tar_data = self._exec_command(pod_name, command, binary=True)
 
             # 解析 tar 包
@@ -463,7 +473,8 @@ class PodFileManager:
 
         try:
             # 首先检查目录是否存在
-            check_command = ['test', '-d', dir_path]
+            # 使用 sh -c 并正确引用路径以支持目录名中的空格
+            check_command = ['sh', '-c', f'test -d "{dir_path}"']
             try:
                 self._exec_command(pod_name, check_command)
             except Exception as e:
@@ -625,8 +636,9 @@ class PodFileManager:
             logger.info(f"Tar archive created: {tar_size_mb:.2f} MB")
 
             # 执行 tar 解压命令
+            # 使用 sh -c 并正确引用路径以支持目录名中的空格
             dir_path = os.path.dirname(file_path)
-            command = ['tar', 'xf', '-', '-C', dir_path]
+            command = ['sh', '-c', f'tar xf - -C "{dir_path}"']
 
             logger.info(f"Starting tar upload to pod {pod_name}, directory: {dir_path}")
 
@@ -804,7 +816,8 @@ class PodFileManager:
 
             # 使用 tar 打包并输出到 stdout
             # -c: 创建归档  -f -: 输出到stdout  -C: 切换到目录
-            command = ['tar', '-cf', '-', '-C', dir_path, file_name]
+            # 使用 sh -c 并正确引用路径以支持目录名和文件名中的空格
+            command = ['sh', '-c', f'tar -cf - -C "{dir_path}" "{file_name}"']
 
             logger.info(f"Starting tar download from pod {pod_name}: {file_path}")
 
