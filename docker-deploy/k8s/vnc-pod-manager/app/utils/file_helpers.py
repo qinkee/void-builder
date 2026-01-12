@@ -134,14 +134,15 @@ class FileHelper:
             if not line.strip():
                 continue
 
-            # ls -la --time-style=iso 格式：
-            # permissions links owner group size date filename
-            # 例如: -rw-r--r--. 1 root root 13250 1970-01-01  filename  with  spaces
+            # ls -la --time-style=iso 格式有两种：
+            # 1. 旧文件: -rw-r--r--. 1 root root 13250 1970-01-01  filename  with  spaces
+            # 2. 近期文件: drwxr-xr-x. 2 root root 4096 01-12 09:34 filename  with  spaces
             # 注意：日期和文件名之间可能有多个空格，文件名中也可能有多个空格
 
-            # 使用正则表达式匹配前6个字段（到日期为止）
-            # 然后剩余的全部都是文件名
-            pattern = r'^(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(.+)$'
+            # 使用正则表达式匹配，支持两种日期格式：
+            # - 完整日期格式：YYYY-MM-DD（10个字符）
+            # - 短日期+时间：MM-DD HH:MM（两个字段）
+            pattern = r'^(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}\s+\d{2}:\d{2})\s+(.+)$'
             match = re.match(pattern, line)
 
             if not match:
