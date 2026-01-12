@@ -125,6 +125,7 @@ class FileHelper:
         Returns:
             文件信息列表
         """
+        import re
         files = []
         lines = ls_output.strip().split('\n')
 
@@ -132,47 +133,28 @@ class FileHelper:
         for line in lines[1:] if len(lines) > 1 else lines:
             if not line.strip():
                 continue
-                
-            # 使用 maxsplit=7 以便文件名可以包含空格
+
             # ls -la --time-style=iso 格式：
             # permissions links owner group size date filename
-            # 例如: drwxr-xr-x 2 root root 4096 1970-01-01 filename
-            # 或者: drwxr-xr-x 2 root root 4096 11-22 10:01 filename (非ISO格式)
-            parts = line.split(None, 7)
+            # 例如: drwxr-xr-x 2 root root 4096 1970-01-01 filename with  spaces
+            # 使用正则表达式精确匹配前面的字段，保留文件名中的所有空格
 
-            # 检查是否有足够的字段
-            # ISO格式: 至少7个字段 (permissions, links, owner, group, size, date, filename)
-            # 非ISO格式: 至少8个字段 (permissions, links, owner, group, size, date, time, filename)
-            if len(parts) < 7:
+            # 正则模式：权限 链接数 所有者 组 大小 日期/时间 文件名
+            # ISO格式：drwxr-xr-x 2 root root 4096 1970-01-01 filename
+            # 非ISO格式：drwxr-xr-x 2 root root 4096 11-22 10:01 filename
+            pattern = r'^(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+(?:\s+\S+)?)\s+(.+)$'
+            match = re.match(pattern, line)
+
+            if not match:
                 continue
 
-            permissions = parts[0]
-            # links = parts[1]
-            # owner = parts[2]
-            # group = parts[3]
-            size_str = parts[4]
-            
-            # 判断日期格式：ISO格式是 YYYY-MM-DD，非ISO格式是 MM-DD HH:MM
-            date_part = parts[5]
-            is_iso_format = len(date_part.split('-')) == 3 and len(date_part) == 10  # YYYY-MM-DD
-            
-            if is_iso_format:
-                # ISO格式: permissions links owner group size YYYY-MM-DD filename
-                # 文件名可能包含空格，需要合并 parts[6:] 的所有部分
-                if len(parts) < 7:
-                    continue
-                date = date_part
-                # 合并文件名部分（处理包含空格的文件名）
-                name = ' '.join(parts[6:]) if len(parts) > 6 else ''
-            else:
-                # 非ISO格式: permissions links owner group size MM-DD HH:MM filename
-                # 文件名可能包含空格，需要合并 parts[7:] 的所有部分
-                if len(parts) < 8:
-                    continue
-                time_part = parts[6]
-                date = f"{date_part} {time_part}"
-                # 合并文件名部分（处理包含空格的文件名）
-                name = ' '.join(parts[7:]) if len(parts) > 7 else ''
+            permissions = match.group(1)
+            # links = match.group(2)
+            # owner = match.group(3)
+            # group = match.group(4)
+            size_str = match.group(5)
+            date_time = match.group(6)
+            name = match.group(7)  # 保留文件名中的所有空格
 
             # 跳过 . 和 ..
             if name in ['.', '..']:
@@ -187,7 +169,7 @@ class FileHelper:
                 "name": name,
                 "size": size,
                 "isDir": is_dir,
-                "modified": date,
+                "modified": date_time,
                 "permissions": permissions
             })
 
