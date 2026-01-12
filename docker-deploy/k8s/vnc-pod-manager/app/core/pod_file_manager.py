@@ -49,8 +49,10 @@ class PodFileManager:
 
         try:
             # 执行 ls 命令
-            # 使用 sh -c 并正确引用路径以支持目录名中的空格
-            command = ['sh', '-c', f'ls -la --time-style=iso "{path}"']
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_path = base64.b64encode(path.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'ls -la --time-style=iso "$(echo {encoded_path} | base64 -d)"']
             try:
                 output = self._exec_command(pod_name, command)
             except Exception as e:
@@ -99,8 +101,10 @@ class PodFileManager:
 
         try:
             # 先检查文件大小
-            # 使用 sh -c 并正确引用路径以支持文件名中的空格
-            stat_output = self._exec_command(pod_name, ['sh', '-c', f'stat -c "%s" "{file_path}"'])
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_path = base64.b64encode(file_path.encode('utf-8')).decode('ascii')
+            stat_output = self._exec_command(pod_name, ['sh', '-c', f'stat -c "%s" "$(echo {encoded_path} | base64 -d)"'])
             file_size = int(stat_output.strip())
             file_size_mb = file_size / (1024 * 1024)
 
@@ -111,7 +115,10 @@ class PodFileManager:
 
             # 小文件使用 base64 编码方式读取
             logger.info(f"Using base64 method to download small file: {file_size_mb:.2f} MB from {file_path}")
-            command = ['sh', '-c', f'base64 < "{file_path}"']
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_path = base64.b64encode(file_path.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'base64 < "$(echo {encoded_path} | base64 -d)"']
             base64_output = self._exec_command(pod_name, command, binary=False)
 
             # 解码 base64
@@ -137,10 +144,12 @@ class PodFileManager:
 
         try:
             # 确保目录存在
-            # 使用 sh -c 并正确引用路径以支持目录名中的空格
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
             dir_path = os.path.dirname(file_path)
             if dir_path:
-                self._exec_command(pod_name, ['sh', '-c', f'mkdir -p "{dir_path}"'])
+                import base64
+                encoded_path = base64.b64encode(dir_path.encode('utf-8')).decode('ascii')
+                self._exec_command(pod_name, ['sh', '-c', f'mkdir -p "$(echo {encoded_path} | base64 -d)"'])
 
             # 使用 tar stream 上传
             self._upload_tar(pod_name, file_path, content)
@@ -164,11 +173,13 @@ class PodFileManager:
         FileSecurityValidator.validate_path(file_path)
 
         try:
-            # 使用 sh -c 并正确引用路径以支持文件名中的空格
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_path = base64.b64encode(file_path.encode('utf-8')).decode('ascii')
             if recursive:
-                command = ['sh', '-c', f'rm -rf "{file_path}"']
+                command = ['sh', '-c', f'rm -rf "$(echo {encoded_path} | base64 -d)"']
             else:
-                command = ['sh', '-c', f'rm "{file_path}"']
+                command = ['sh', '-c', f'rm "$(echo {encoded_path} | base64 -d)"']
 
             try:
                 self._exec_command(pod_name, command)
@@ -270,8 +281,11 @@ class PodFileManager:
         FileSecurityValidator.validate_path(destination)
 
         try:
-            # 使用 sh -c 并正确引用路径以支持文件名中的空格
-            command = ['sh', '-c', f'cp -r "{source}" "{destination}"']
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_source = base64.b64encode(source.encode('utf-8')).decode('ascii')
+            encoded_dest = base64.b64encode(destination.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'cp -r "$(echo {encoded_source} | base64 -d)" "$(echo {encoded_dest} | base64 -d)"']
             self._exec_command(pod_name, command)
             logger.info(f"Successfully copied {source} to {destination} in pod {pod_name}")
 
@@ -291,8 +305,10 @@ class PodFileManager:
         FileSecurityValidator.validate_path(dir_path)
 
         try:
-            # 使用 sh -c 并正确引用路径以支持目录名中的空格
-            command = ['sh', '-c', f'mkdir -p "{dir_path}"']
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_path = base64.b64encode(dir_path.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'mkdir -p "$(echo {encoded_path} | base64 -d)"']
             self._exec_command(pod_name, command)
             logger.info(f"Successfully created directory {dir_path} in pod {pod_name}")
 
@@ -316,8 +332,10 @@ class PodFileManager:
 
         try:
             # 使用 stat 命令获取详细信息
-            # 使用 sh -c 并正确引用路径以支持文件名中的空格
-            command = ['sh', '-c', f'stat -c "%s:%Y:%A:%F" "{file_path}"']
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_path = base64.b64encode(file_path.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'stat -c "%s:%Y:%A:%F" "$(echo {encoded_path} | base64 -d)"']
             output = self._exec_command(pod_name, command)
 
             parts = output.strip().split(':')
@@ -436,10 +454,13 @@ class PodFileManager:
         """
         try:
             # 创建 tar 包
-            # 使用 sh -c 并正确引用路径以支持文件名中的空格
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
             dir_path = os.path.dirname(file_path)
             file_name = os.path.basename(file_path)
-            command = ['sh', '-c', f'tar cf - -C "{dir_path}" "{file_name}"']
+            encoded_dir = base64.b64encode(dir_path.encode('utf-8')).decode('ascii')
+            encoded_file = base64.b64encode(file_name.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'tar cf - -C "$(echo {encoded_dir} | base64 -d)" "$(echo {encoded_file} | base64 -d)"']
             tar_data = self._exec_command(pod_name, command, binary=True)
 
             # 解析 tar 包
@@ -473,8 +494,10 @@ class PodFileManager:
 
         try:
             # 首先检查目录是否存在
-            # 使用 sh -c 并正确引用路径以支持目录名中的空格
-            check_command = ['sh', '-c', f'test -d "{dir_path}"']
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_path = base64.b64encode(dir_path.encode('utf-8')).decode('ascii')
+            check_command = ['sh', '-c', f'test -d "$(echo {encoded_path} | base64 -d)"']
             try:
                 self._exec_command(pod_name, check_command)
             except Exception as e:
@@ -636,9 +659,11 @@ class PodFileManager:
             logger.info(f"Tar archive created: {tar_size_mb:.2f} MB")
 
             # 执行 tar 解压命令
-            # 使用 sh -c 并正确引用路径以支持目录名中的空格
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
             dir_path = os.path.dirname(file_path)
-            command = ['sh', '-c', f'tar xf - -C "{dir_path}"']
+            encoded_dir = base64.b64encode(dir_path.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'tar xf - -C "$(echo {encoded_dir} | base64 -d)"']
 
             logger.info(f"Starting tar upload to pod {pod_name}, directory: {dir_path}")
 
@@ -699,7 +724,10 @@ class PodFileManager:
         try:
             # 使用 base64 命令流式读取文件，避免二进制数据在WebSocket中损坏
             # base64输出是纯ASCII文本，可以安全地通过WebSocket传输
-            command = ['sh', '-c', f'base64 < "{file_path}"']
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_path = base64.b64encode(file_path.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'base64 < "$(echo {encoded_path} | base64 -d)"']
 
             logger.info(f"Starting base64 streaming download from pod {pod_name}: {file_path}")
 
@@ -816,8 +844,11 @@ class PodFileManager:
 
             # 使用 tar 打包并输出到 stdout
             # -c: 创建归档  -f -: 输出到stdout  -C: 切换到目录
-            # 使用 sh -c 并正确引用路径以支持目录名和文件名中的空格
-            command = ['sh', '-c', f'tar -cf - -C "{dir_path}" "{file_name}"']
+            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
+            import base64
+            encoded_dir = base64.b64encode(dir_path.encode('utf-8')).decode('ascii')
+            encoded_file = base64.b64encode(file_name.encode('utf-8')).decode('ascii')
+            command = ['sh', '-c', f'tar -cf - -C "$(echo {encoded_dir} | base64 -d)" "$(echo {encoded_file} | base64 -d)"']
 
             logger.info(f"Starting tar download from pod {pod_name}: {file_path}")
 
