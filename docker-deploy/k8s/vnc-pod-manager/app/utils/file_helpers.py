@@ -136,13 +136,12 @@ class FileHelper:
 
             # ls -la --time-style=iso 格式：
             # permissions links owner group size date filename
-            # 例如: drwxr-xr-x 2 root root 4096 1970-01-01 filename with  spaces
-            # 使用正则表达式精确匹配前面的字段，保留文件名中的所有空格
+            # 例如: -rw-r--r--. 1 root root 13250 1970-01-01  filename  with  spaces
+            # 注意：日期和文件名之间可能有多个空格，文件名中也可能有多个空格
 
-            # 正则模式：权限 链接数 所有者 组 大小 日期/时间 文件名
-            # ISO格式：drwxr-xr-x 2 root root 4096 1970-01-01 filename
-            # 非ISO格式：drwxr-xr-x 2 root root 4096 11-22 10:01 filename
-            pattern = r'^(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+(?:\s+\S+)?)\s+(.+)$'
+            # 使用正则表达式匹配前6个字段（到日期为止）
+            # 然后剩余的全部都是文件名
+            pattern = r'^(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(.+)$'
             match = re.match(pattern, line)
 
             if not match:
@@ -153,8 +152,8 @@ class FileHelper:
             # owner = match.group(3)
             # group = match.group(4)
             size_str = match.group(5)
-            date_time = match.group(6)
-            name = match.group(7)  # 保留文件名中的所有空格
+            date = match.group(6)
+            name = match.group(7)  # 保留文件名开头和中间的所有空格
 
             # 跳过 . 和 ..
             if name in ['.', '..']:
@@ -169,7 +168,7 @@ class FileHelper:
                 "name": name,
                 "size": size,
                 "isDir": is_dir,
-                "modified": date_time,
+                "modified": date,
                 "permissions": permissions
             })
 
