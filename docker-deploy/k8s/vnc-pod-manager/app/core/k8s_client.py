@@ -788,7 +788,7 @@ echo "Symlinks setup completed"
             # 读取输出
             output_lines = []
             while resp.is_open():
-                resp.update(timeout=1)
+                resp.update(timeout=0.05)  # 性能优化：从1秒减少到50ms
                 if resp.peek_stdout():
                     output_lines.append(resp.read_stdout())
                 if resp.peek_stderr():

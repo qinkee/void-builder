@@ -682,6 +682,7 @@ class MCPTester:
         Returns:
             命令输出
         """
+        import time
         try:
             resp = stream(
                 self.v1.connect_get_namespaced_pod_exec,
@@ -698,8 +699,18 @@ class MCPTester:
             output = []
             errors = []
 
+            # 性能优化：使用小的轮询间隔（0.05秒）而不是整个 timeout
+            # 同时使用 start_time 来控制整体超时
+            start_time = time.time()
+            poll_interval = 0.05  # 50ms 轮询间隔
+
             while resp.is_open():
-                resp.update(timeout=timeout)
+                # 检查整体超时
+                if time.time() - start_time > timeout:
+                    resp.close()
+                    raise TimeoutError(f"Command execution timed out after {timeout}s")
+
+                resp.update(timeout=poll_interval)
                 if resp.peek_stdout():
                     output.append(resp.read_stdout())
                 if resp.peek_stderr():
@@ -721,6 +732,8 @@ class MCPTester:
 
             return stdout_content
 
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.error(f"Failed to execute command in pod {pod_name}: {e}")
             raise

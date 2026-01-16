@@ -399,7 +399,7 @@ class PodFileManager:
             error_data = []
 
             while resp.is_open():
-                resp.update(timeout=0.1)  # 优化：从1秒减少到0.1秒，提升响应速度10倍
+                resp.update(timeout=0.05)  # 性能优化：使用50ms轮询间隔
                 if resp.peek_stdout():
                     chunk = resp.read_stdout()
                     if binary:
@@ -543,7 +543,7 @@ class PodFileManager:
             DECODE_CHUNK_SIZE = 1024 * 1024  # 每1MB的base64文本解码一次
 
             while resp.is_open():
-                resp.update(timeout=0.1)
+                resp.update(timeout=0.05)
                 if resp.peek_stdout():
                     chunk = resp.read_stdout()
                     # 确保是字符串
@@ -753,7 +753,7 @@ class PodFileManager:
             DECODE_CHUNK_SIZE = 1024 * 1024  # 每1MB的base64文本解码一次（约750KB原始数据）
 
             while resp.is_open():
-                resp.update(timeout=1)
+                resp.update(timeout=0.05)  # 性能优化：从1秒减少到50ms
 
                 # 读取stdout（base64文本）
                 if resp.peek_stdout():
@@ -871,7 +871,7 @@ class PodFileManager:
             total_read = 0
 
             while resp.is_open():
-                resp.update(timeout=0.1)
+                resp.update(timeout=0.05)
                 if resp.peek_stdout():
                     chunk = resp.read_stdout()
                     # K8s stream 返回的是字节数据，直接使用
