@@ -328,16 +328,13 @@ class AgentInitializer:
                 result = await self._exec_command(pod_name, check_dir_cmd)
 
                 if result.strip() == 'dir':
-                    # 单一顶层目录，移动其内容到目标目录
-                    logger.info(f"Detected single top-level directory: {item_name}, flattening structure")
+                    # 单一顶层目录，保持目录结构（不扁平化）
+                    logger.info(f"Detected single top-level directory: {item_name}, preserving directory structure")
 
-                    # 移动目录内的所有内容（包括隐藏文件）
-                    move_cmd = ["sh", "-c",
-                        f"mv '{item_path}'/* '{target_dir}'/ 2>/dev/null || true; "
-                        f"mv '{item_path}'/.[!.]* '{target_dir}'/ 2>/dev/null || true"
-                    ]
+                    # 移动整个目录到目标目录
+                    move_cmd = ["mv", item_path, target_dir]
                     await self._exec_command(pod_name, move_cmd)
-                    logger.info(f"Flattened single top-level directory: {item_name}")
+                    logger.info(f"Moved directory: {item_name} -> {target_dir}")
                     return
 
             # 多个顶层项或单个文件，直接移动所有内容
@@ -363,7 +360,9 @@ class AgentInitializer:
         """
         从源目录复制指定的技能目录到 /root/.claude/skills/
 
-        只复制名称在 skill_names 列表中的目录，其他目录被跳过
+        支持两种技能包格式：
+        1. 目录格式：skill-name/SKILL.md
+        2. 文件格式：skill-name\SKILL.md (Windows路径格式的文件名)
 
         Args:
             pod_name: Pod 名称
@@ -388,23 +387,53 @@ class AgentInitializer:
             copied_count = 0
             skipped_count = 0
 
-            for item_name in items:
-                if item_name in skill_names:
-                    source_path = os.path.join(source_dir, item_name)
-                    target_path = os.path.join(skills_dir, item_name)
+            # 检查是否有Windows路径格式的文件（如 skill-name\SKILL.md）
+            windows_path_files = [item for item in items if '\\' in item and item.endswith('\\SKILL.md')]
+            
+            if windows_path_files:
+                # 处理Windows路径格式的技能包
+                logger.info(f"Detected Windows path format files: {len(windows_path_files)} skills")
+                
+                for file_name in windows_path_files:
+                    # 提取技能名称（去掉 \SKILL.md 后缀）
+                    skill_name = file_name.replace('\\SKILL.md', '')
+                    
+                    if skill_name in skill_names:
+                        # 创建技能目录
+                        target_skill_dir = os.path.join(skills_dir, skill_name)
+                        await self._exec_command(pod_name, ["mkdir", "-p", target_skill_dir])
+                        
+                        # 复制SKILL.md文件
+                        source_file = os.path.join(source_dir, file_name)
+                        target_file = os.path.join(target_skill_dir, "SKILL.md")
+                        
+                        cp_cmd = ["cp", source_file, target_file]
+                        await self._exec_command(pod_name, cp_cmd)
+                        
+                        logger.info(f"✓ Installed skill: '{skill_name}' -> {target_skill_dir}")
+                        copied_count += 1
+                    else:
+                        logger.info(f"✗ Skipped item: '{file_name}' (skill '{skill_name}' not in configured skills)")
+                        skipped_count += 1
+            else:
+                # 处理标准目录格式的技能包
+                for item_name in items:
+                    if item_name in skill_names:
+                        source_path = os.path.join(source_dir, item_name)
+                        target_path = os.path.join(skills_dir, item_name)
 
-                    # 如果目标已存在，先删除（覆盖安装）
-                    await self._exec_command(pod_name, ["rm", "-rf", target_path])
+                        # 如果目标已存在，先删除（覆盖安装）
+                        await self._exec_command(pod_name, ["rm", "-rf", target_path])
 
-                    # 复制目录或文件
-                    cp_cmd = ["cp", "-r", source_path, target_path]
-                    await self._exec_command(pod_name, cp_cmd)
+                        # 复制目录或文件
+                        cp_cmd = ["cp", "-r", source_path, target_path]
+                        await self._exec_command(pod_name, cp_cmd)
 
-                    logger.info(f"✓ Installed skill: '{item_name}' -> {target_path}")
-                    copied_count += 1
-                else:
-                    logger.info(f"✗ Skipped item: '{item_name}' (not in configured skills)")
-                    skipped_count += 1
+                        logger.info(f"✓ Installed skill: '{item_name}' -> {target_path}")
+                        copied_count += 1
+                    else:
+                        logger.info(f"✗ Skipped item: '{item_name}' (not in configured skills)")
+                        skipped_count += 1
 
             logger.info(f"Skill installation summary: {copied_count} installed, {skipped_count} skipped")
 
