@@ -4,19 +4,13 @@ metadata:
   name: vnc-pod-config
   namespace: vnc-pods
 data:
-  # Moonshot API 配置 (当前使用)
-  ANTHROPIC_BASE_URL: https://api.moonshot.cn/anthropic
-  ANTHROPIC_MODEL: kimi-k2-thinking-turbo
-  ANTHROPIC_SMALL_FAST_MODEL: kimi-k2-thinking-turbo
-  ANTHROPIC_DEFAULT_OPUS_MODEL: kimi-k2-thinking-turbo
-  ANTHROPIC_DEFAULT_SONNET_MODEL: kimi-k2-thinking-turbo
-  ANTHROPIC_DEFAULT_HAIKU_MODEL: kimi-k2-thinking-turbo
-  CLAUDE_CODE_SUBAGENT_MODEL: kimi-k2-thinking-turbo
-  
-  # 备用 API 配置 (注释掉，需要时取消注释)
-  # ANTHROPIC_BASE_URL: https://api.aicodemirror.com/api/claudecode
-  # ANTHROPIC_MODEL: claude-sonnet-4
-  # ANTHROPIC_SMALL_FAST_MODEL: claude-haiku-4
+  # BigModel API 配置 (当前使用)
+  ANTHROPIC_BASE_URL: https://open.bigmodel.cn/api/anthropic
+  ANTHROPIC_DEFAULT_SONNET_MODEL: glm-4.7-coding-preview
+  ANTHROPIC_DEFAULT_OPUS_MODEL: glm-4.7-coding-preview
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: glm-4.7-coding-preview
+  API_TIMEOUT_MS: "3000000"
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
   
   # Happy CLI 配置
   HAPPY_DEFAULT_AUTH_METHOD: web

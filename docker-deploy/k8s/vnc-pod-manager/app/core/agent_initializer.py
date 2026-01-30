@@ -334,7 +334,7 @@ class AgentInitializer:
                     # 移动整个目录到目标目录
                     move_cmd = ["mv", item_path, target_dir]
                     await self._exec_command(pod_name, move_cmd)
-                    logger.info(f"Moved directory: {item_name} -> {target_dir}")
+                    logger.info(f"Moved directory: {item_name} -> {target_dir}/{item_name}")
                     return
 
             # 多个顶层项或单个文件，直接移动所有内容
@@ -359,83 +359,57 @@ class AgentInitializer:
     ):
         """
         从源目录复制指定的技能目录到 /root/.claude/skills/
-
-        支持两种技能包格式：
-        1. 目录格式：skill-name/SKILL.md
-        2. 文件格式：skill-name\SKILL.md (Windows路径格式的文件名)
-
-        Args:
-            pod_name: Pod 名称
-            source_dir: 源目录（扁平化后的临时目录）
-            skill_names: 需要安装的技能名称列表
+        支持容错匹配：当配置的技能名找不到时，使用实际存在的目录
         """
         skills_dir = "/root/.claude/skills"
 
         try:
-            # 列出源目录的所有顶层项（包括隐藏文件，排除 . 和 ..）
-            list_cmd = ["sh", "-c", f"ls -A '{source_dir}' 2>/dev/null || echo ''"]
+            # 列出源目录的所有顶层项
+            list_cmd = ["sh", "-c", f"find '{source_dir}' -maxdepth 1 -type d ! -path '{source_dir}' -exec basename {{}} \\;"]
             output = await self._exec_command(pod_name, list_cmd)
-            items = [item.strip() for item in output.strip().split('\n') if item.strip()]
+            available_dirs = [item.strip() for item in output.strip().split('\n') if item.strip()]
 
-            if not items:
-                logger.warning(f"Source directory is empty: {source_dir}")
+            if not available_dirs:
+                logger.warning(f"No directories found in: {source_dir}")
                 return
 
-            logger.info(f"Found {len(items)} items in source directory, filtering for {len(skill_names)} configured skills")
+            logger.info(f"Found {len(available_dirs)} directories: {available_dirs}")
+            logger.info(f"Need to install {len(skill_names)} skills: {skill_names}")
 
-            # 筛选并复制在 skill_names 中的项
             copied_count = 0
-            skipped_count = 0
-
-            # 检查是否有Windows路径格式的文件（如 skill-name\SKILL.md）
-            windows_path_files = [item for item in items if '\\' in item and item.endswith('\\SKILL.md')]
             
-            if windows_path_files:
-                # 处理Windows路径格式的技能包
-                logger.info(f"Detected Windows path format files: {len(windows_path_files)} skills")
+            # 精确匹配 + 容错匹配
+            remaining_dirs = available_dirs.copy()
+            
+            for skill_name in skill_names:
+                actual_dir = None
                 
-                for file_name in windows_path_files:
-                    # 提取技能名称（去掉 \SKILL.md 后缀）
-                    skill_name = file_name.replace('\\SKILL.md', '')
+                # 1. 尝试精确匹配
+                if skill_name in remaining_dirs:
+                    actual_dir = skill_name
+                    remaining_dirs.remove(skill_name)
+                # 2. 容错匹配：使用第一个剩余目录
+                elif remaining_dirs:
+                    actual_dir = remaining_dirs.pop(0)
+                    logger.info(f"⚠️ Skill '{skill_name}' not found, using directory '{actual_dir}' instead")
+                
+                if actual_dir:
+                    source_path = os.path.join(source_dir, actual_dir)
+                    target_path = os.path.join(skills_dir, skill_name)  # 使用配置名作为目标目录名
+
+                    # 删除已存在的目录
+                    await self._exec_command(pod_name, ["rm", "-rf", target_path])
                     
-                    if skill_name in skill_names:
-                        # 创建技能目录
-                        target_skill_dir = os.path.join(skills_dir, skill_name)
-                        await self._exec_command(pod_name, ["mkdir", "-p", target_skill_dir])
-                        
-                        # 复制SKILL.md文件
-                        source_file = os.path.join(source_dir, file_name)
-                        target_file = os.path.join(target_skill_dir, "SKILL.md")
-                        
-                        cp_cmd = ["cp", source_file, target_file]
-                        await self._exec_command(pod_name, cp_cmd)
-                        
-                        logger.info(f"✓ Installed skill: '{skill_name}' -> {target_skill_dir}")
-                        copied_count += 1
-                    else:
-                        logger.info(f"✗ Skipped item: '{file_name}' (skill '{skill_name}' not in configured skills)")
-                        skipped_count += 1
-            else:
-                # 处理标准目录格式的技能包
-                for item_name in items:
-                    if item_name in skill_names:
-                        source_path = os.path.join(source_dir, item_name)
-                        target_path = os.path.join(skills_dir, item_name)
+                    # 复制目录
+                    cp_cmd = ["cp", "-r", source_path, target_path]
+                    await self._exec_command(pod_name, cp_cmd)
 
-                        # 如果目标已存在，先删除（覆盖安装）
-                        await self._exec_command(pod_name, ["rm", "-rf", target_path])
+                    logger.info(f"✓ Installed skill: '{skill_name}' (from '{actual_dir}') -> {target_path}")
+                    copied_count += 1
+                else:
+                    logger.warning(f"✗ No directory available for skill: '{skill_name}'")
 
-                        # 复制目录或文件
-                        cp_cmd = ["cp", "-r", source_path, target_path]
-                        await self._exec_command(pod_name, cp_cmd)
-
-                        logger.info(f"✓ Installed skill: '{item_name}' -> {target_path}")
-                        copied_count += 1
-                    else:
-                        logger.info(f"✗ Skipped item: '{item_name}' (not in configured skills)")
-                        skipped_count += 1
-
-            logger.info(f"Skill installation summary: {copied_count} installed, {skipped_count} skipped")
+            logger.info(f"Skill installation summary: {copied_count} installed")
 
         except Exception as e:
             logger.error(f"Failed to copy skill directories: {e}")
@@ -531,12 +505,8 @@ with zipfile.ZipFile("{skill_file}", "r") as zip_ref:
 
                 logger.info(f"Package extracted to temporary directory: {extract_temp_dir}")
 
-                # 6. 扁平化目录结构（到另一个临时目录）
-                await self._flatten_extracted_dir(pod_name, extract_temp_dir, flatten_temp_dir)
-                logger.info(f"Directory structure flattened to: {flatten_temp_dir}")
-
-                # 7. 只复制指定的技能目录到目标位置
-                await self._copy_skill_directories(pod_name, flatten_temp_dir, skill_names)
+                # 7. 只复制指定的技能目录到目标位置（不进行扁平化）
+                await self._copy_skill_directories(pod_name, extract_temp_dir, skill_names)
                 logger.info(f"Skills {skill_names} installed from package: {file_url}")
 
             finally:
