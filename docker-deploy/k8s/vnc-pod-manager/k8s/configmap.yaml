@@ -51,3 +51,7 @@ data:
   # Monitoring
   ENABLE_METRICS: "true"
   METRICS_PORT: "9090"
+  
+  # Session Management
+  MAX_SESSIONS: "5"
+  IDLE_TIMEOUT_HOURS: "1"

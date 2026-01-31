@@ -161,6 +161,12 @@ fi
 mkdir -p /var/log
 DAEMON_LOG="/var/log/daemon-monitor.log"
 
+# Start session manager in background
+if [ -f /usr/local/bin/session-manager.sh ]; then
+    echo "✓ Starting session manager (max: ${MAX_SESSIONS:-5}, idle timeout: ${IDLE_TIMEOUT_HOURS:-1}h)"
+    /usr/local/bin/session-manager.sh &
+fi
+
 echo "✓ Daemon monitor started (checking every 20s)"
 echo "$(date '+%Y-%m-%d %H:%M:%S') - Daemon monitor started" >> "$DAEMON_LOG"
 

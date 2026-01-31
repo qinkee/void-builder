@@ -257,7 +257,26 @@ class K8sManager:
                             client.V1EnvVar(name="DISPLAY", value=":1"),
                             client.V1EnvVar(name="VNC_RESOLUTION", value="1920x1080"),
                             client.V1EnvVar(name="VNC_DEPTH", value="24"),
-                            client.V1EnvVar(name="WORKDIR", value="/root/workspace")
+                            client.V1EnvVar(name="WORKDIR", value="/root/workspace"),
+                            # Session management settings
+                            client.V1EnvVar(
+                                name="MAX_SESSIONS",
+                                value_from=client.V1EnvVarSource(
+                                    config_map_key_ref=client.V1ConfigMapKeySelector(
+                                        name="vnc-manager-config",
+                                        key="MAX_SESSIONS"
+                                    )
+                                )
+                            ),
+                            client.V1EnvVar(
+                                name="IDLE_TIMEOUT_HOURS",
+                                value_from=client.V1EnvVarSource(
+                                    config_map_key_ref=client.V1ConfigMapKeySelector(
+                                        name="vnc-manager-config",
+                                        key="IDLE_TIMEOUT_HOURS"
+                                    )
+                                )
+                            )
                         ] + ([client.V1EnvVar(name="VOID_SK_TOKEN", value=api_token)] if api_token else []) + ([
                             client.V1EnvVar(name="HAPPY_PUBLIC_KEY", value=happy_secret_key)
                         ] if happy_secret_key else []),
