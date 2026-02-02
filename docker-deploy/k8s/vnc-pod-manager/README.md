@@ -8,7 +8,8 @@ VNC Pod Manager 是一个基于 Kubernetes 的动态 VNC 容器管理系统，�
 
 - 🚀 **动态Pod管理**: 通过API动态创建、删除、重启VNC Pod
 - 🔐 **Token认证**: 使用固定API Token（类似OpenAI）进行身份验证
-- 🌐 **Ingress访问**: 通过Ingress提供Web访问，支持noVNC
+- 🌐 **双模式访问**: 支持路径前缀和端口子域名两种访问方式
+- 🔌 **端口暴露**: 支持 3000-9000 端口范围，用户服务可直接访问
 - 💾 **数据持久化**: 使用PVC保存用户数据
 - ⚖️ **负载均衡**: 多副本API服务，自动负载均衡
 - 🔒 **并发控制**: Redis分布式锁防止重复创建
@@ -22,6 +23,33 @@ VNC Pod Manager 是一个基于 Kubernetes 的动态 VNC 容器管理系统，�
                         |
                     Redis缓存
 ```
+
+## 访问方式
+
+### 1. 路径前缀方式（VNC 桌面访问）
+
+用于访问 VNC 桌面、noVNC 和 Moltbot：
+
+```
+https://vnc.service.thinkgs.cn/user/{user_id}/novnc/
+https://vnc.service.thinkgs.cn/user/{user_id}/moltbot/
+```
+
+### 2. 端口子域名方式（用户服务访问）
+
+用于访问用户在 VNC 中启动的自定义服务：
+
+```
+格式: https://{PORT}-{user_id}.vnc.shadanai.com
+
+示例:
+- https://3000-user123.vnc.shadanai.com  (端口 3000)
+- https://8080-user123.vnc.shadanai.com  (端口 8080)
+- https://8888-user123.vnc.shadanai.com  (端口 8888)
+```
+
+**支持的端口范围**: 3000-9000  
+**预配置端口**: 3000-3010, 5000, 5001, 8000, 8080, 8888, 9000
 
 ## 快速开始
 
