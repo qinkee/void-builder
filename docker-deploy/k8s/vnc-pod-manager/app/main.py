@@ -817,124 +817,81 @@ fi
 @app.post("/api/v1/pods/{pod_name}/auth/login")
 async def execute_pod_auth_login(
     pod_name: str,
+    force: bool = False,
     user_info: dict = Depends(get_current_user)
 ):
     """
-    Execute 'happy auth login' command in pod and return the result
-    
-    - **pod_name**: Name of the pod
-    - **Authorization**: Required
-    
-    Note: This command is interactive and may require user input via web browser.
-    The command output will be returned, but interactive prompts may not work via API.
+    Execute 'happy auth login' command in pod and return the auth URL.
+    Runs blocking K8s stream calls in a thread to avoid blocking the event loop.
     """
     user_id = user_info["user_id"]
     
-    # Verify pod ownership
     if not pod_name.endswith(f"-{user_id}"):
         raise HTTPException(status_code=403, detail="Not authorized to access this pod")
     
-    try:
-        from kubernetes.stream import stream
-        v1 = k8s_manager.v1
-        
-        import time
-        import re
+    import asyncio
 
-        # Start happy auth login in background using nohup
-        # This ensures the process continues running to receive authorization
+    def _do_auth_login_sync():
+        from kubernetes.stream import stream as k8s_stream
+        import time, re
+
+        v1 = k8s_manager.v1
+        ns = settings.k8s_namespace_pods
+
+        def exec_cmd(cmd_str, timeout=10):
+            resp = k8s_stream(v1.connect_get_namespaced_pod_exec, pod_name, ns,
+                              command=['/bin/sh', '-c', cmd_str],
+                              container='vnc', stderr=True, stdin=False, stdout=True, tty=False,
+                              _preload_content=True, _request_timeout=timeout)
+            return resp.strip() if resp else ''
+
+        # Check if credentials already exist or auth in progress (skip if force=true)
+        if not force:
+            check = exec_cmd('test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key && echo exists || echo missing')
+            if check == 'exists':
+                return {"credentials_created": True, "status": "success",
+                        "message": "Already authenticated", "auth_url": None, "stdout": None}
+            # If another happy auth login is already running, don't start a second one
+            auth_running = exec_cmd("pgrep -f 'happy auth login' > /dev/null 2>&1 && echo running || echo idle")
+            if auth_running == 'running':
+                return {"credentials_created": False, "status": "pending",
+                        "message": "Authentication already in progress", "auth_url": None, "stdout": None}
+
+        # Remove old credentials if force
+        if force:
+            exec_cmd('rm -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key ${HAPPY_HOME_DIR:-$HOME/.happy}/*.lock; pkill -f "happy.*daemon" 2>/dev/null; true', timeout=5)
+            time.sleep(2)
+
+        # Kill stale happy auth processes
+        exec_cmd("pkill -f 'happy auth login' 2>/dev/null; true", timeout=5)
+        time.sleep(1)
+
+        # Start happy auth login in background
         timestamp = int(time.time())
         log_file = f"/tmp/happy-auth-{timestamp}.log"
-        auth_cmd = ["/bin/sh", "-c", f"nohup happy auth login > {log_file} 2>&1 &"]
+        exec_cmd(f"nohup happy auth login > {log_file} 2>&1 &", timeout=5)
 
-        resp = stream(
-            v1.connect_get_namespaced_pod_exec,
-            pod_name,
-            settings.k8s_namespace_pods,
-            command=auth_cmd,
-            stderr=True,
-            stdin=False,
-            stdout=True,
-            tty=False,
-            _preload_content=False
-        )
+        # Wait for auth process to generate output
+        time.sleep(8)
 
-        # Wait for command to start
-        while resp.is_open():
-            resp.update(timeout=0.05)  # 性能优化：从1秒减少到50ms
-            if resp.peek_stdout():
-                resp.read_stdout()
-        resp.close()
-
-        # Wait for auth process to generate URL (reduced from 3s to 2s)
-        time.sleep(2)
-
-        # Read log file to extract auth URL
-        read_log_cmd = ["/bin/sh", "-c", f"cat {log_file}"]
-        resp = stream(
-            v1.connect_get_namespaced_pod_exec,
-            pod_name,
-            settings.k8s_namespace_pods,
-            command=read_log_cmd,
-            stderr=True,
-            stdin=False,
-            stdout=True,
-            tty=False,
-            _preload_content=False
-        )
-
-        output_data = []
-        while resp.is_open():
-            resp.update(timeout=0.05)  # 性能优化：从1秒减少到50ms
-            if resp.peek_stdout():
-                chunk = resp.read_stdout()
-                output_data.append(chunk if isinstance(chunk, str) else chunk.decode('utf-8'))
-
-        resp.close()
-        stdout = ''.join(output_data)
+        # Read log file
+        stdout = exec_cmd(f"cat {log_file} 2>/dev/null", timeout=5)
 
         # Extract auth URL
-        url_pattern = r'http[s]?://[^\s]+/terminal/connect#key=[^\s]+'
-        url_matches = re.findall(url_pattern, stdout)
+        url_matches = re.findall(r'http[s]?://[^\s]+/terminal/connect#key=[^\s]+', stdout)
         auth_url = url_matches[0] if url_matches else None
 
-        # Check if credentials already exist
-        check_creds_cmd = ["/bin/sh", "-c", "test -f ${HAPPY_HOME_DIR:-$HOME/.happy}/access.key -o -f ${HAPPY_HOME_DIR:-$HOME/.happy}/credentials && echo 'success' || echo 'failed'"]
-        resp = stream(
-            v1.connect_get_namespaced_pod_exec,
-            pod_name,
-            settings.k8s_namespace_pods,
-            command=check_creds_cmd,
-            stderr=True,
-            stdin=False,
-            stdout=True,
-            tty=False,
-            _preload_content=False
-        )
+        cleaned = re.sub(r'\x1b\[[0-9;]*[mGKHJ]', '', stdout)
+        cleaned = re.sub(r'\r\n|\r', '\n', cleaned).strip()
 
-        check_output = ""
-        while resp.is_open():
-            resp.update(timeout=0.05)  # 性能优化：从1秒减少到50ms
-            if resp.peek_stdout():
-                check_output += resp.read_stdout()
+        return {"pod_name": pod_name, "command": "happy auth login",
+                "auth_url": auth_url, "credentials_created": False,
+                "status": "pending", "message": "Authentication in progress",
+                "stdout": cleaned[:500] if cleaned else None}
 
-        resp.close()
-        credentials_created = check_output.strip() == "success"
-
-        # Clean output: remove ANSI escape codes
-        cleaned_stdout = re.sub(r'\x1b\[[0-9;]*[mGKHJ]', '', stdout)
-        cleaned_stdout = re.sub(r'\r\n|\r', '\n', cleaned_stdout).strip()
-
-        return {
-            "pod_name": pod_name,
-            "command": "happy auth login",
-            "auth_url": auth_url,
-            "credentials_created": credentials_created,
-            "status": "success" if credentials_created else "pending",
-            "message": "Authentication in progress. Process running in background." if not credentials_created else "Authentication successful",
-            "stdout": cleaned_stdout[:500] if cleaned_stdout else None  # Limit output size
-        }
-        
+    try:
+        result = await asyncio.to_thread(_do_auth_login_sync)
+        return result
     except Exception as e:
         logger.error(f"Failed to execute auth login for pod {pod_name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

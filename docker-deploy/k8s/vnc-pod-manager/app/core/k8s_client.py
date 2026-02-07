@@ -260,7 +260,8 @@ class K8sManager:
                             client.V1EnvVar(name="WORKDIR", value="/root/workspace"),
                             # Session management settings (use default values)
                             client.V1EnvVar(name="MAX_SESSIONS", value="10"),
-                            client.V1EnvVar(name="IDLE_TIMEOUT_HOURS", value="24")
+                            client.V1EnvVar(name="IDLE_TIMEOUT_HOURS", value="24"),
+                            client.V1EnvVar(name="HAPPY_MACHINE_ID", value=pod_name)
                         ] + ([client.V1EnvVar(name="VOID_SK_TOKEN", value=api_token)] if api_token else []) + ([
                             client.V1EnvVar(name="HAPPY_PUBLIC_KEY", value=happy_secret_key)
                         ] if happy_secret_key else []),

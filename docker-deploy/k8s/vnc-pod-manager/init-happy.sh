@@ -1,5 +1,6 @@
 #!/bin/bash
-set -e
+# Don't use set -e: daemon start failures should not crash the container
+set +e
 
 HAPPY_HOME="${HAPPY_HOME_DIR:-$HOME/.happy}"
 ACCESS_KEY_FILE="$HAPPY_HOME/access.key"
@@ -34,16 +35,14 @@ fi
 
 # Initialize settings with machineId if provided
 if [ -n "$HAPPY_MACHINE_ID" ]; then
-    if [ ! -f "$SETTINGS_FILE" ]; then
-        cat > "$SETTINGS_FILE" <<EOF
+    cat > "$SETTINGS_FILE" <<EOF
 {
   "onboardingCompleted": true,
   "machineId": "$HAPPY_MACHINE_ID",
   "machineIdConfirmedByServer": true
 }
 EOF
-        echo "✓ Machine ID initialized: $HAPPY_MACHINE_ID"
-    fi
+    echo "✓ Machine ID set: $HAPPY_MACHINE_ID"
 fi
 
 # Check credentials status
