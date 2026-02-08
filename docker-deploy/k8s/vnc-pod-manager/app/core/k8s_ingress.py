@@ -18,7 +18,11 @@ class K8sIngressManager:
         
     def create_pod_service(self, user_id: str) -> client.V1Service:
         """
-        Create a ClusterIP Service for the VNC Pod (for Ingress backend)
+        Create a headless Service for the VNC Pod.
+
+        Uses clusterIP: None so DNS resolves directly to Pod IP,
+        allowing the port-router to proxy any port without declaring
+        them all in the Service spec.
 
         This service will be automatically deleted when the Pod is deleted
         via OwnerReference cascade deletion.
@@ -40,24 +44,14 @@ class K8sIngressManager:
             logger.error(f"Pod {pod_name} not found, cannot create service with owner reference: {e}")
             raise ValueError(f"Pod {pod_name} must exist before creating service")
 
-        # Build ports list: fixed ports + user ports (3000-9000)
+        # Only fixed ports needed; dynamic ports are handled by port-router
+        # via headless DNS resolution directly to Pod IP
         ports = [
             client.V1ServicePort(name="vnc", port=5901, target_port=5901, protocol="TCP"),
             client.V1ServicePort(name="novnc", port=6080, target_port=6080, protocol="TCP"),
             client.V1ServicePort(name="ssh", port=22, target_port=22, protocol="TCP"),
             client.V1ServicePort(name="moltbot", port=18789, target_port=18789, protocol="TCP"),
         ]
-        
-        # Add user port range 3000-9000 for custom services
-        for port in range(3000, 9001):
-            ports.append(client.V1ServicePort(
-                name=f"user-port-{port}",
-                port=port,
-                target_port=port,
-                protocol="TCP"
-            ))
-        
-        logger.info(f"Creating service {service_name} with {len(ports)} ports (4 fixed + 6001 user ports)")
 
         service = client.V1Service(
             metadata=client.V1ObjectMeta(
@@ -68,7 +62,6 @@ class K8sIngressManager:
                     "user": user_id,
                     "managed-by": "vnc-manager"
                 },
-                # Set Pod as owner - Service will be deleted when Pod is deleted
                 owner_references=[
                     client.V1OwnerReference(
                         api_version="v1",
@@ -81,7 +74,7 @@ class K8sIngressManager:
                 ]
             ),
             spec=client.V1ServiceSpec(
-                type="ClusterIP",  # Use ClusterIP for Ingress
+                cluster_ip="None",
                 selector={
                     "app": "vnc",
                     "user": user_id
@@ -95,7 +88,7 @@ class K8sIngressManager:
                 namespace=namespace,
                 body=service
             )
-            logger.info(f"Created ClusterIP service {service_name} with {len(ports)} ports")
+            logger.info(f"Created headless service {service_name} for user {user_id}")
             return response
         except ApiException as e:
             if e.status == 409:
@@ -106,14 +99,14 @@ class K8sIngressManager:
     
     def create_pod_ingress(self, user_id: str, domain: str = "vnc.service.thinkgs.cn") -> client.V1Ingress:
         """
-        Create an Ingress for VNC/noVNC access with port subdomain support
+        Create an Ingress for VNC/noVNC path-based access.
+
+        Port subdomain access ({PORT}-{USER_ID}.vnc.shadanai.com) is handled
+        globally by the port-router deployment + wildcard Ingress, no per-user
+        Ingress rules needed.
 
         This Ingress will be automatically deleted when the Pod is deleted
         via OwnerReference cascade deletion.
-
-        Supports two access patterns:
-        1. Path-based (existing): vnc.service.thinkgs.cn/user/{user_id}/novnc/
-        2. Port subdomain (new): {PORT}-{user_id}.vnc.shadanai.com
 
         Args:
             user_id: User identifier
@@ -134,21 +127,11 @@ class K8sIngressManager:
             logger.error(f"Pod {pod_name} not found, cannot create ingress with owner reference: {e}")
             raise ValueError(f"Pod {pod_name} must exist before creating ingress")
 
-        # Define common ports for explicit Ingress rules
-        common_ports = [
-            3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008, 3009, 3010,
-            5000, 5001, 8000, 8080, 8888, 9000
-        ]
-        
-        # Build Ingress rules list
-        rules = []
-        
-        # Rule 1: Existing path-based access (keep unchanged for stability)
-        rules.append(client.V1IngressRule(
+        # Path-based access only (VNC/noVNC/moltbot)
+        rules = [client.V1IngressRule(
             host=domain,
             http=client.V1HTTPIngressRuleValue(
                 paths=[
-                    # noVNC web interface
                     client.V1HTTPIngressPath(
                         path=f"/user/{user_id}/novnc(/|$)(.*)",
                         path_type="ImplementationSpecific",
@@ -159,7 +142,6 @@ class K8sIngressManager:
                             )
                         )
                     ),
-                    # WebSocket for noVNC
                     client.V1HTTPIngressPath(
                         path=f"/user/{user_id}/websockify(/|$)(.*)",
                         path_type="ImplementationSpecific",
@@ -170,7 +152,6 @@ class K8sIngressManager:
                             )
                         )
                     ),
-                    # Direct VNC access
                     client.V1HTTPIngressPath(
                         path=f"/user/{user_id}/vnc(/|$)(.*)",
                         path_type="ImplementationSpecific",
@@ -181,7 +162,6 @@ class K8sIngressManager:
                             )
                         )
                     ),
-                    # Moltbot WebChat
                     client.V1HTTPIngressPath(
                         path=f"/user/{user_id}/moltbot(/|$)(.*)",
                         path_type="ImplementationSpecific",
@@ -192,7 +172,6 @@ class K8sIngressManager:
                             )
                         )
                     ),
-                    # Generic path
                     client.V1HTTPIngressPath(
                         path=f"/user/{user_id}(/|$)(.*)",
                         path_type="ImplementationSpecific",
@@ -205,29 +184,9 @@ class K8sIngressManager:
                     )
                 ]
             )
-        ))
+        )]
         
-        # Rules 2-N: Port subdomain access (new feature)
-        for port in common_ports:
-            rules.append(client.V1IngressRule(
-                host=f"{port}-{user_id}.vnc.shadanai.com",
-                http=client.V1HTTPIngressRuleValue(
-                    paths=[
-                        client.V1HTTPIngressPath(
-                            path="/",
-                            path_type="Prefix",
-                            backend=client.V1IngressBackend(
-                                service=client.V1IngressServiceBackend(
-                                    name=service_name,
-                                    port=client.V1ServiceBackendPort(number=port)
-                                )
-                            )
-                        )
-                    ]
-                )
-            ))
-        
-        logger.info(f"Creating Ingress {ingress_name} with {len(rules)} rules (1 path-based + {len(common_ports)} port subdomains)")
+        logger.info(f"Creating Ingress {ingress_name} with path-based rules for user {user_id}")
 
         # Create Ingress with WebSocket support
         ingress = client.V1Ingress(
@@ -355,12 +314,6 @@ class K8sIngressManager:
         else:
             novnc_url_with_auth = novnc_base_url
         
-        # Common ports for examples
-        common_ports = [3000, 3001, 5000, 8000, 8080, 8888, 9000]
-        port_examples = {}
-        for port in common_ports:
-            port_examples[str(port)] = f"https://{port}-{user_id}.vnc.shadanai.com"
-        
         return {
             "vnc": {
                 "novnc_url": novnc_url_with_auth,
@@ -382,19 +335,15 @@ class K8sIngressManager:
             },
             "port_subdomain_access": {
                 "pattern": f"https://{{PORT}}-{user_id}.vnc.shadanai.com",
-                "supported_ports": "3000-9000",
-                "common_ports_with_rules": "3000-3010, 5000, 5001, 8000, 8080, 8888, 9000",
-                "examples": port_examples,
+                "supported_ports": "3000-9000 (any port, dynamically routed)",
+                "examples": {
+                    "3000": f"https://3000-{user_id}.vnc.shadanai.com",
+                    "8080": f"https://8080-{user_id}.vnc.shadanai.com",
+                },
                 "instructions": [
                     f"1. Start your service in VNC on any port (e.g., 3000)",
                     f"2. Access it via: https://{{PORT}}-{user_id}.vnc.shadanai.com",
-                    f"3. Example: python3 -m http.server 3000",
-                    f"4. Then visit: https://3000-{user_id}.vnc.shadanai.com"
-                ],
-                "notes": [
-                    "Common ports have explicit Ingress rules for immediate access",
-                    "Other ports (3011-9000) may require manual Ingress rule addition",
-                    "Contact admin to add more ports if needed"
+                    f"3. Any port in 3000-9000 is supported, no configuration needed"
                 ]
             },
             "credentials": {

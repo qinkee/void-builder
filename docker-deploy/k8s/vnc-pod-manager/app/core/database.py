@@ -21,7 +21,10 @@ class DatabaseManager:
             'database': settings.mysql_database,
             'charset': 'utf8mb4',
             'cursorclass': DictCursor,
-            'autocommit': True
+            'autocommit': True,
+            'connect_timeout': 5,
+            'read_timeout': 10,
+            'write_timeout': 10
         }
         self._connection = None
     
