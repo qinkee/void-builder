@@ -1,0 +1,228 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vnc-service-166
+  namespace: vnc-pods
+  labels:
+    app: vnc
+    user: "166"
+    managed-by: vnc-manager
+spec:
+  type: ClusterIP
+  selector:
+    app: vnc
+    user: "166"
+  ports:
+  - name: vnc
+    port: 5901
+    targetPort: 5901
+    protocol: TCP
+  - name: novnc
+    port: 6080
+    targetPort: 6080
+    protocol: TCP
+  - name: ssh
+    port: 22
+    targetPort: 22
+    protocol: TCP
+  - name: moltbot
+    port: 18789
+    targetPort: 18789
+    protocol: TCP
+  - name: port-3000
+    port: 3000
+    targetPort: 3000
+    protocol: TCP
+  - name: port-3001
+    port: 3001
+    targetPort: 3001
+    protocol: TCP
+  - name: port-5000
+    port: 5000
+    targetPort: 5000
+    protocol: TCP
+  - name: port-8000
+    port: 8000
+    targetPort: 8000
+    protocol: TCP
+  - name: port-8080
+    port: 8080
+    targetPort: 8080
+    protocol: TCP
+  - name: port-8888
+    port: 8888
+    targetPort: 8888
+    protocol: TCP
+  - name: port-9000
+    port: 9000
+    targetPort: 9000
+    protocol: TCP
+---
+# Path-based Ingress (with rewrite)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: vnc-ingress-166
+  namespace: vnc-pods
+  labels:
+    app: vnc
+    user: "166"
+    managed-by: vnc-manager
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "3600"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/websocket-services: vnc-service-166
+    nginx.ingress.kubernetes.io/upstream-hash-by: $remote_addr
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "*"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "DNT,X-CustomHeader,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Authorization"
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/affinity-mode: persistent
+    nginx.ingress.kubernetes.io/session-cookie-name: vnc-session-166
+    nginx.ingress.kubernetes.io/session-cookie-max-age: "86400"
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: vnc.service.thinkgs.cn
+    http:
+      paths:
+      - path: /user/166/novnc(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 6080
+      - path: /user/166/websockify(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 6080
+      - path: /user/166/vnc(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 5901
+      - path: /user/166/moltbot(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 18789
+      - path: /user/166(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 6080
+---
+# Port subdomain Ingress (without rewrite)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: vnc-ingress-166-ports
+  namespace: vnc-pods
+  labels:
+    app: vnc
+    user: "166"
+    managed-by: vnc-manager
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "3600"
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "*"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "DNT,X-CustomHeader,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Authorization"
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/affinity-mode: persistent
+    nginx.ingress.kubernetes.io/session-cookie-name: vnc-session-166
+    nginx.ingress.kubernetes.io/session-cookie-max-age: "86400"
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: 3000-166.vnc.shadanai.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 3000
+  - host: 3001-166.vnc.shadanai.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 3001
+  - host: 5000-166.vnc.shadanai.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 5000
+  - host: 8000-166.vnc.shadanai.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 8000
+  - host: 8080-166.vnc.shadanai.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 8080
+  - host: 8888-166.vnc.shadanai.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 8888
+  - host: 9000-166.vnc.shadanai.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: vnc-service-166
+            port:
+              number: 9000

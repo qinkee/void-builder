@@ -633,9 +633,9 @@ class K8sManager:
                     "ready": cs.ready,
                     "restart_count": cs.restart_count,
                     "state": {
-                        "running": cs.state.running.started_at if cs.state.running else None,
-                        "waiting": cs.state.waiting.reason if cs.state.waiting else None,
-                        "terminated": cs.state.terminated.reason if cs.state.terminated else None
+                        "running": str(cs.state.running.started_at) if cs.state and cs.state.running else None,
+                        "waiting": cs.state.waiting.reason if cs.state and cs.state.waiting else None,
+                        "terminated": cs.state.terminated.reason if cs.state and cs.state.terminated else None
                     }
                 }
                 for cs in (pod.status.container_statuses or [])
