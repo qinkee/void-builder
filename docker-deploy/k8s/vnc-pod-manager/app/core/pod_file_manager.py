@@ -631,7 +631,7 @@ class PodFileManager:
 
     def _upload_tar(self, pod_name: str, file_path: str, content: bytes):
         """
-        使用 tar 方式上传文件
+        使用 tar 方式上传文件（优化版本）
 
         Args:
             pod_name: Pod 名称
@@ -640,32 +640,26 @@ class PodFileManager:
         """
         try:
             file_size_mb = len(content) / (1024 * 1024)
-            logger.info(f"Creating tar archive for {file_size_mb:.2f} MB file: {file_path}")
+            logger.info(f"Uploading file {file_size_mb:.2f} MB: {file_path}")
 
-            # 创建 tar 包
+            # 创建 tar 包（流式处理）
             tar_buffer = io.BytesIO()
-            with tarfile.open(fileobj=tar_buffer, mode='w') as tar:
-                # 创建 TarInfo
+            with tarfile.open(fileobj=tar_buffer, mode='w', bufsize=65536) as tar:
                 info = tarfile.TarInfo(name=os.path.basename(file_path))
                 info.size = len(content)
                 info.mode = 0o644
-
-                # 添加文件到 tar
                 tar.addfile(info, io.BytesIO(content))
 
             tar_buffer.seek(0)
-            tar_data = tar_buffer.read()
+            tar_data = tar_buffer.getvalue()
             tar_size_mb = len(tar_data) / (1024 * 1024)
             logger.info(f"Tar archive created: {tar_size_mb:.2f} MB")
 
-            # 执行 tar 解压命令
-            # 使用 base64 编码路径以避免中文字符和特殊字符的 shell 转义问题
-            import base64
+            # 直接使用路径，避免 base64 编码开销
             dir_path = os.path.dirname(file_path)
-            encoded_dir = base64.b64encode(dir_path.encode('utf-8')).decode('ascii')
-            command = ['sh', '-c', f'tar xf - -C "$(echo {encoded_dir} | base64 -d)"']
+            command = ['sh', '-c', f'tar xf - -C "{dir_path}"']
 
-            logger.info(f"Starting tar upload to pod {pod_name}, directory: {dir_path}")
+            logger.info(f"Starting tar upload to pod {pod_name}")
 
             # 使用 stdin 传输 tar 数据
             resp = stream(
@@ -680,21 +674,14 @@ class PodFileManager:
                 _preload_content=False
             )
 
-            # 分块写入 tar 数据（避免一次性写入大文件导致超时）
-            chunk_size = 1024 * 1024  # 1MB chunks
+            # 增加分块大小到 8MB 以减少 I/O 操作
+            chunk_size = 8 * 1024 * 1024
             total_written = 0
-            tar_data_io = io.BytesIO(tar_data)
 
-            while True:
-                chunk = tar_data_io.read(chunk_size)
-                if not chunk:
-                    break
+            for i in range(0, len(tar_data), chunk_size):
+                chunk = tar_data[i:i + chunk_size]
                 resp.write_stdin(chunk)
                 total_written += len(chunk)
-
-                # 每写入 10MB 记录一次进度
-                if total_written % (10 * 1024 * 1024) < chunk_size:
-                    logger.debug(f"Tar upload progress: {total_written / (1024 * 1024):.2f} MB")
 
             logger.info(f"Tar data written: {total_written / (1024 * 1024):.2f} MB")
 

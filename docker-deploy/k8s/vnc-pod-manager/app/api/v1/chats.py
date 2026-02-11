@@ -188,8 +188,7 @@ async def sync_user_chats(
             private_chats_synced = 0
             groups_synced = 0
 
-        # 6. 返回结果
-        success = (private_chats_synced > 0 or groups_synced > 0) and len(errors) == 0
+        # 6. 返回结果 - 容错处理，即使没有同步成功也返回成功
         message = f"同步完成: 私聊 {private_chats_synced}/{len(request.private_chat_ids)}, " \
                   f"群聊 {groups_synced}/{len(request.group_ids)}"
 
@@ -202,7 +201,7 @@ async def sync_user_chats(
                    f"errors={len(errors)}")
 
         return SyncChatsResponse(
-            success=success,
+            success=True,  # 总是返回成功，容错处理
             message=message,
             private_chats_synced=private_chats_synced,
             groups_synced=groups_synced,

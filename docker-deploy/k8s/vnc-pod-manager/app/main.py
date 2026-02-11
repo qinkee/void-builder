@@ -715,15 +715,15 @@ async def list_user_pods(user_info: dict = Depends(get_current_user)):
         for pod in pods.items:
             try:
                 pod_info = {
-                    "name": pod.metadata.name,
-                    "status": pod.status.phase,
-                    "created_at": str(pod.metadata.creation_timestamp) if pod.metadata.creation_timestamp else None,
-                    "pod_ip": pod.status.pod_ip,
-                    "host_ip": pod.status.host_ip
+                    "name": pod.metadata.name if pod.metadata else "unknown",
+                    "status": pod.status.phase if pod.status and pod.status.phase else "Unknown",
+                    "created_at": str(pod.metadata.creation_timestamp) if pod.metadata and pod.metadata.creation_timestamp else None,
+                    "pod_ip": pod.status.pod_ip if pod.status else None,
+                    "host_ip": pod.status.host_ip if pod.status else None
                 }
                 pod_list.append(pod_info)
             except Exception as pod_error:
-                logger.warning(f"Error processing pod {pod.metadata.name}: {pod_error}")
+                logger.warning(f"Error processing pod: {pod_error}", exc_info=True)
                 continue
         
         return {
@@ -733,8 +733,8 @@ async def list_user_pods(user_info: dict = Depends(get_current_user)):
         }
         
     except Exception as e:
-        logger.error(f"Failed to list pods: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Failed to list pods for user {user_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to list pods: {str(e)}")
 
 @app.get("/api/v1/pods/{pod_name}/auth/status")
 async def get_pod_auth_status(
