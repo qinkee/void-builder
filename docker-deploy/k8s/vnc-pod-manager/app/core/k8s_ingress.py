@@ -12,8 +12,8 @@ class K8sIngressManager:
     
     def __init__(self, k8s_manager):
         self.k8s = k8s_manager
-        self.networking_v1 = client.NetworkingV1Api()
-        self.v1 = client.CoreV1Api()
+        self.networking_v1 = k8s_manager.networking_v1
+        self.v1 = k8s_manager.v1
         self.tcp_proxy = K8sTCPProxyManager(k8s_manager)
         
     def create_pod_service(self, user_id: str) -> client.V1Service:

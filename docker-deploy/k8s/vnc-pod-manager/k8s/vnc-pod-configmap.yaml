@@ -5,15 +5,19 @@ metadata:
   namespace: vnc-pods
 data:
   # Claude Code / Anthropic 配置
-  ANTHROPIC_BASE_URL: "https://api.aicodemirror.com/api/claudecode"
-  ANTHROPIC_MODEL: "claude-sonnet-4"
-  ANTHROPIC_SMALL_FAST_MODEL: "claude-haiku-4"
+  ANTHROPIC_BASE_URL: "https://open.bigmodel.cn/api/anthropic"
+  ANTHROPIC_DEFAULT_SONNET_MODEL: "glm-5"
+  ANTHROPIC_DEFAULT_OPUS_MODEL: "glm-5"
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: "glm-5"
+  API_TIMEOUT_MS: "3000000"
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
 
   # Happy CLI 配置
   HAPPY_SERVER_URL: "http://192.168.10.254:3005"
   HAPPY_WEBAPP_URL: "http://192.168.10.254:3005"
   HAPPY_DEFAULT_AUTH_METHOD: "web"
   HAPPY_HOME_DIR: "/root/.happy"
+  HAPPY_PUBLIC_KEY: "i/Rpum3MyVpEB4pwTJOrShEiw436S8M0yTxR6Dmz3tw="
 
   # IM API 配置
   IM_API_URL: "http://192.168.10.254:8888"

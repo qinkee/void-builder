@@ -19,8 +19,8 @@ class K8sTCPProxyManager:
     
     def __init__(self, k8s_manager):
         self.k8s = k8s_manager
-        self.v1 = client.CoreV1Api()
-        self.apps_v1 = client.AppsV1Api()
+        self.v1 = k8s_manager.v1
+        self.apps_v1 = k8s_manager.apps_v1
         
     def _allocate_available_ssh_port(self, user_id: str) -> int:
         """

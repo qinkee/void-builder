@@ -7,9 +7,14 @@ import random
 import hashlib
 import base64
 import time
+import urllib3
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+# 禁用 urllib3 连接池的重试警告
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
 
 class K8sManager:
     def __init__(self):
@@ -23,10 +28,22 @@ class K8sManager:
         except Exception as e:
             logger.error(f"Failed to load Kubernetes config: {e}")
             raise
-            
-        self.v1 = client.CoreV1Api()
-        self.apps_v1 = client.AppsV1Api()
-        self.networking_v1 = client.NetworkingV1Api()
+
+        # 配置连接超时和连接池，防止陈旧连接导致 WebSocket 握手失败
+        configuration = client.Configuration.get_default_copy()
+        configuration.request_timeout = 30  # 请求超时 30 秒
+        # 禁用连接池的 keep-alive 缓存，避免复用陈旧连接
+        configuration.connection_pool_maxsize = 100
+        configuration.retries = urllib3.util.retry.Retry(
+            total=3,
+            backoff_factor=0.5,
+            status_forcelist=[500, 502, 503, 504],
+        )
+        api_client = client.ApiClient(configuration)
+
+        self.v1 = client.CoreV1Api(api_client)
+        self.apps_v1 = client.AppsV1Api(api_client)
+        self.networking_v1 = client.NetworkingV1Api(api_client)
         
         # Track allocated ports
         self._allocated_ports = set()

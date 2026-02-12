@@ -563,7 +563,22 @@ async def get_pod_status(
         raise HTTPException(status_code=403, detail="Not authorized to access this pod")
     
     try:
-        status = k8s_manager.get_pod_status(pod_name)
+        # 带重试的 K8s API 调用，防止间歇性连接失败
+        status = None
+        last_error = None
+        for attempt in range(3):
+            try:
+                status = k8s_manager.get_pod_status(pod_name)
+                break
+            except Exception as e:
+                last_error = e
+                logger.warning(f"get_pod_status attempt {attempt + 1} failed: {e}")
+                if attempt < 2:
+                    import asyncio
+                    await asyncio.sleep(0.5 * (attempt + 1))
+
+        if status is None and last_error:
+            raise last_error
         if not status:
             raise HTTPException(status_code=404, detail="Pod not found")
 
@@ -576,9 +591,13 @@ async def get_pod_status(
                 status["access_info"] = cached_access_info
                 return status
 
-        # 缓存未命中，回退到 K8s API 查询
-        access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain, None)
-        status["access_info"] = access_info
+        # 缓存未命中，回退到 K8s API 查询（带容错）
+        try:
+            access_info = ingress_manager.get_pod_access_info(user_id, settings.vnc_domain, None)
+            status["access_info"] = access_info
+        except Exception as e:
+            logger.warning(f"Failed to get access_info, returning status without it: {e}")
+            status["access_info"] = None
 
         return status
         
