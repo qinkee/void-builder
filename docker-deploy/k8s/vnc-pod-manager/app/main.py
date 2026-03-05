@@ -215,8 +215,11 @@ async def readiness_check():
     try:
         # Check Redis connection
         redis_client.ping()
-        # Check K8s API access
-        k8s_manager.v1.list_namespace(limit=1)
+
+        # Check K8s API access (使用简单的 API 调用，避免 WebSocket)
+        # 使用 read_namespace 而不是 list_namespace，更轻量级
+        k8s_manager.v1.read_namespace(settings.k8s_namespace_system)
+
         return {"status": "ready"}
     except Exception as e:
         logger.error(f"Readiness check failed: {e}")
@@ -724,11 +727,8 @@ async def list_user_pods(user_info: dict = Depends(get_current_user)):
     user_id = user_info["user_id"]
     
     try:
-        # Get pods with user label
-        pods = k8s_manager.v1.list_namespaced_pod(
-            namespace=settings.k8s_namespace_pods,
-            label_selector=f"user={user_id}"
-        )
+        # Get pods with user label (使用带重试机制的方法)
+        pods = k8s_manager.list_pods_for_user(user_id)
         
         pod_list = []
         for pod in pods.items:

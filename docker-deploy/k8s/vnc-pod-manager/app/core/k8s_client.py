@@ -8,6 +8,7 @@ import hashlib
 import base64
 import time
 import urllib3
+import functools
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -16,8 +17,49 @@ logger = logging.getLogger(__name__)
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
+def retry_on_websocket_error(max_retries: int = 3, delay: float = 0.5):
+    """
+    装饰器：在遇到 WebSocket 握手错误时重试
+
+    常见错误: "Handshake status 200 OK" - 当连接池中的连接陈旧时发生
+    """
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(self, *args, **kwargs):
+            last_error = None
+            for attempt in range(max_retries):
+                try:
+                    return func(self, *args, **kwargs)
+                except Exception as e:
+                    error_str = str(e)
+                    # 检查是否是 WebSocket 握手错误
+                    if "Handshake status" in error_str or "websocket" in error_str.lower():
+                        last_error = e
+                        logger.warning(f"WebSocket error on attempt {attempt + 1}/{max_retries}: {error_str}")
+                        if attempt < max_retries - 1:
+                            # 重建 API 客户端
+                            self._rebuild_api_client()
+                            time.sleep(delay * (attempt + 1))  # 指数退避
+                        continue
+                    # 非 WebSocket 错误直接抛出
+                    raise
+            # 所有重试都失败
+            raise last_error
+        return wrapper
+    return decorator
+
+
 class K8sManager:
     def __init__(self):
+        self._load_config()
+        self._create_api_clients()
+
+        # Track allocated ports
+        self._allocated_ports = set()
+        self._refresh_allocated_ports()
+
+    def _load_config(self):
+        """加载 Kubernetes 配置"""
         try:
             if settings.k8s_in_cluster:
                 config.load_incluster_config()
@@ -29,25 +71,48 @@ class K8sManager:
             logger.error(f"Failed to load Kubernetes config: {e}")
             raise
 
-        # 配置连接超时和连接池，防止陈旧连接导致 WebSocket 握手失败
+    def _create_api_clients(self):
+        """创建 API 客户端"""
+        # 配置连接超时
         configuration = client.Configuration.get_default_copy()
         configuration.request_timeout = 30  # 请求超时 30 秒
-        # 禁用连接池的 keep-alive 缓存，避免复用陈旧连接
-        configuration.connection_pool_maxsize = 100
-        configuration.retries = urllib3.util.retry.Retry(
-            total=3,
-            backoff_factor=0.5,
-            status_forcelist=[500, 502, 503, 504],
-        )
+
+        # 禁用连接池保持活动，避免陈旧连接
+        configuration.connection_pool_maxsize = 10
+
+        # 创建新的 API 客户端
         api_client = client.ApiClient(configuration)
 
         self.v1 = client.CoreV1Api(api_client)
         self.apps_v1 = client.AppsV1Api(api_client)
         self.networking_v1 = client.NetworkingV1Api(api_client)
-        
-        # Track allocated ports
-        self._allocated_ports = set()
-        self._refresh_allocated_ports()
+
+        logger.debug("Created new K8s API clients")
+
+    def _rebuild_api_client(self):
+        """重建 API 客户端（用于连接错误恢复）"""
+        logger.info("Rebuilding K8s API clients due to connection error")
+        self._create_api_clients()
+
+    @retry_on_websocket_error(max_retries=3, delay=0.5)
+    def list_pods_for_user(self, user_id: str, namespace: str = None):
+        """
+        列出用户的所有 Pod（带重试机制）
+
+        Args:
+            user_id: 用户 ID
+            namespace: 命名空间，默认使用 k8s_namespace_pods
+
+        Returns:
+            Pod 列表
+        """
+        if not namespace:
+            namespace = settings.k8s_namespace_pods
+
+        return self.v1.list_namespaced_pod(
+            namespace=namespace,
+            label_selector=f"user={user_id}"
+        )
     
     def _refresh_allocated_ports(self):
         """Refresh the list of allocated NodePorts"""
@@ -532,12 +597,13 @@ class K8sManager:
                 return self.v1.read_namespaced_service(service_name, namespace)
             logger.error(f"Failed to create service {service_name}: {e}")
             raise
-    
+
+    @retry_on_websocket_error(max_retries=3, delay=0.5)
     def get_pod(self, pod_name: str, namespace: str = None) -> Optional[client.V1Pod]:
-        """Get a Pod by name"""
+        """Get a Pod by name (带重试机制)"""
         if not namespace:
             namespace = settings.k8s_namespace_pods
-        
+
         try:
             return self.v1.read_namespaced_pod(pod_name, namespace)
         except ApiException as e:

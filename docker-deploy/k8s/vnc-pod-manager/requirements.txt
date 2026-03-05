@@ -1,6 +1,6 @@
 fastapi==0.104.1
 uvicorn[standard]==0.24.0
-kubernetes==28.1.0
+kubernetes==27.2.0
 redis==5.0.1
 psycopg2-binary==2.9.9
 sqlalchemy==2.0.23
